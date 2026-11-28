@@ -27,23 +27,25 @@ jobs:
     - name: 安装依赖
       run: pip install -r requirements.txt
 
-    - name: 安装系统依赖 + Chrome (真实渲染)
+    - name: 安装 Chrome + chromedriver + Xvfb (真实渲染)
+      uses: browser-actions/setup-chrome@v1
+      with:
+        chrome-version: stable
+      # 该 action 自动装 chrome、匹配版本 chromedriver、以及所需系统依赖，
+      # 并导出 CHROME_BIN / CHROMEDRIVER_PATH 到 GITHUB_ENV。再补装 Xvfb。
+      # 注意：setup-chrome 内部跑在 ubuntu 上，额外装 xvfb。
+
+    - name: 安装 Xvfb + 对齐 chromedriver 路径
       run: |
         sudo apt-get update
-        # 24.04 上 libasound2 已改名 libasound2t64；用兼容名两者都装，缺一个不致命
-        sudo apt-get install -y xvfb x11vnc libnss3 libatk-bridge2.0-0 libgtk-3-0 \
-          libgbm-dev libxss1 libx11-xcb1 fonts-wqy-zenhei fonts-wqy-microhei || true
-        sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2 || true
-        wget -q -O chrome.deb "https://dl.google.com/linux/direct/google-stable_current_amd64.deb"
-        sudo dpkg -i chrome.deb || sudo apt-get install -f -y
-        CHROME_VERSION=$(google-chrome --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-        echo "Chrome 版本: $CHROME_VERSION"
-        wget -q -O /tmp/chromedriver.zip "https://chromedriver.storage.googleapis.com/${CHROME_VERSION}/chromedriver_linux64.zip"
-        unzip -o -d /opt/chromedriver /tmp/chromedriver.zip
-        mkdir -p /usr/local/share/chromedriver-linux64
-        sudo mv /opt/chromedriver/chromedriver /usr/local/share/chromedriver-linux64/
-        echo "CHROME_BIN=$(which google-chrome)" >> "$GITHUB_ENV"
-        echo "CHROMEDRIVER_PATH=/usr/local/share/chromedriver-linux64/chromedriver" >> "$GITHUB_ENV"
+        sudo apt-get install -y xvfb libasound2t64 || sudo apt-get install -y xvfb || true
+        # browser-actions/setup-chrome 导出 CHROME_BIN / CHROME_DRIVER；
+        # rainyun.py 读 CHROMEDRIVER_PATH，这里补一次映射（若该变量已存在则跳过）。
+        if [ -n "$CHROME_DRIVER" ]; then
+          echo "CHROME_DRIVER=$CHROME_DRIVER"
+          echo "CHROMEDRIVER_PATH=$CHROME_DRIVER" >> "$GITHUB_ENV"
+        fi
+        echo "CHROME_BIN=${CHROME_BIN:-$(which google-chrome)}" >> "$GITHUB_ENV"
 
     - name: 运行 (账号1) — Xvfb 真实渲染
       run: xvfb-run -a -s "-screen 0 1920x1080x24" python -u rainyun.py
@@ -78,22 +80,20 @@ jobs:
     - name: 安装依赖
       run: pip install -r requirements.txt
 
-    - name: 安装系统依赖 + Chrome (真实渲染)
+    - name: 安装 Chrome + chromedriver + Xvfb (真实渲染)
+      uses: browser-actions/setup-chrome@v1
+      with:
+        chrome-version: stable
+
+    - name: 安装 Xvfb + 对齐 chromedriver 路径
       run: |
         sudo apt-get update
-        sudo apt-get install -y xvfb x11vnc libnss3 libatk-bridge2.0-0 libgtk-3-0 \
-          libgbm-dev libxss1 libx11-xcb1 fonts-wqy-zenhei fonts-wqy-microhei || true
-        sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2 || true
-        wget -q -O chrome.deb "https://dl.google.com/linux/direct/google-stable_current_amd64.deb"
-        sudo dpkg -i chrome.deb || sudo apt-get install -f -y
-        CHROME_VERSION=$(google-chrome --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-        echo "Chrome 版本: $CHROME_VERSION"
-        wget -q -O /tmp/chromedriver.zip "https://chromedriver.storage.googleapis.com/${CHROME_VERSION}/chromedriver_linux64.zip"
-        unzip -o -d /opt/chromedriver /tmp/chromedriver.zip
-        mkdir -p /usr/local/share/chromedriver-linux64
-        sudo mv /opt/chromedriver/chromedriver /usr/local/share/chromedriver-linux64/
-        echo "CHROME_BIN=$(which google-chrome)" >> "$GITHUB_ENV"
-        echo "CHROMEDRIVER_PATH=/usr/local/share/chromedriver-linux64/chromedriver" >> "$GITHUB_ENV"
+        sudo apt-get install -y xvfb libasound2t64 || sudo apt-get install -y xvfb || true
+        if [ -n "$CHROME_DRIVER" ]; then
+          echo "CHROME_DRIVER=$CHROME_DRIVER"
+          echo "CHROMEDRIVER_PATH=$CHROME_DRIVER" >> "$GITHUB_ENV"
+        fi
+        echo "CHROME_BIN=${CHROME_BIN:-$(which google-chrome)}" >> "$GITHUB_ENV"
 
     - name: 运行 (账号2) — Xvfb 真实渲染
       run: xvfb-run -a -s "-screen 0 1920x1080x24" python -u rainyun.py
