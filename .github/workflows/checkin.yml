@@ -27,13 +27,15 @@ jobs:
     - name: 安装依赖
       run: pip install -r requirements.txt
 
-    - name: 安装系统依赖 (Chrome 真实渲染 + Xvfb 虚拟显示)
+    - name: 安装系统依赖 + Chrome (真实渲染)
       run: |
         sudo apt-get update
+        # 24.04 上 libasound2 已改名 libasound2t64；用兼容名两者都装，缺一个不致命
         sudo apt-get install -y xvfb x11vnc libnss3 libatk-bridge2.0-0 libgtk-3-0 \
-          libgbm-dev libasound2 libxss1 libx11-xcb1 fonts-wqy-zenhei fonts-wqy-microhei
+          libgbm-dev libxss1 libx11-xcb1 fonts-wqy-zenhei fonts-wqy-microhei || true
+        sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2 || true
         wget -q -O chrome.deb "https://dl.google.com/linux/direct/google-stable_current_amd64.deb"
-        sudo dpkg -i chrome.deb
+        sudo dpkg -i chrome.deb || sudo apt-get install -f -y
         CHROME_VERSION=$(google-chrome --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1)
         echo "Chrome 版本: $CHROME_VERSION"
         wget -q -O /tmp/chromedriver.zip "https://chromedriver.storage.googleapis.com/${CHROME_VERSION}/chromedriver_linux64.zip"
@@ -76,14 +78,16 @@ jobs:
     - name: 安装依赖
       run: pip install -r requirements.txt
 
-    - name: 安装系统依赖 (Chrome 真实渲染 + Xvfb 虚拟显示)
+    - name: 安装系统依赖 + Chrome (真实渲染)
       run: |
         sudo apt-get update
         sudo apt-get install -y xvfb x11vnc libnss3 libatk-bridge2.0-0 libgtk-3-0 \
-          libgbm-dev libasound2 libxss1 libx11-xcb1 fonts-wqy-zenhei fonts-wqy-microhei
+          libgbm-dev libxss1 libx11-xcb1 fonts-wqy-zenhei fonts-wqy-microhei || true
+        sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2 || true
         wget -q -O chrome.deb "https://dl.google.com/linux/direct/google-stable_current_amd64.deb"
-        sudo dpkg -i chrome.deb
+        sudo dpkg -i chrome.deb || sudo apt-get install -f -y
         CHROME_VERSION=$(google-chrome --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+        echo "Chrome 版本: $CHROME_VERSION"
         wget -q -O /tmp/chromedriver.zip "https://chromedriver.storage.googleapis.com/${CHROME_VERSION}/chromedriver_linux64.zip"
         unzip -o -d /opt/chromedriver /tmp/chromedriver.zip
         mkdir -p /usr/local/share/chromedriver-linux64
