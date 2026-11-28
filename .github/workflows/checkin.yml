@@ -27,8 +27,24 @@ jobs:
     - name: 安装依赖
       run: pip install -r requirements.txt
 
-    - name: 运行 (账号1)
-      run: python -u rainyun.py
+    - name: 安装系统依赖 (Chrome 真实渲染 + Xvfb 虚拟显示)
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb x11vnc libnss3 libatk-bridge2.0-0 libgtk-3-0 \
+          libgbm-dev libasound2 libxss1 libx11-xcb1 fonts-wqy-zenhei fonts-wqy-microhei
+        wget -q -O chrome.deb "https://dl.google.com/linux/direct/google-stable_current_amd64.deb"
+        sudo dpkg -i chrome.deb
+        CHROME_VERSION=$(google-chrome --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+        echo "Chrome 版本: $CHROME_VERSION"
+        wget -q -O /tmp/chromedriver.zip "https://chromedriver.storage.googleapis.com/${CHROME_VERSION}/chromedriver_linux64.zip"
+        unzip -o -d /opt/chromedriver /tmp/chromedriver.zip
+        mkdir -p /usr/local/share/chromedriver-linux64
+        sudo mv /opt/chromedriver/chromedriver /usr/local/share/chromedriver-linux64/
+        echo "CHROME_BIN=$(which google-chrome)" >> "$GITHUB_ENV"
+        echo "CHROMEDRIVER_PATH=/usr/local/share/chromedriver-linux64/chromedriver" >> "$GITHUB_ENV"
+
+    - name: 运行 (账号1) — Xvfb 真实渲染
+      run: xvfb-run -a -s "-screen 0 1920x1080x24" python -u rainyun.py
       env:
         RAINYUN_USER: ${{ secrets.RAINYUN_USER }}
         RAINYUN_PWD: ${{ secrets.RAINYUN_PWD }}
@@ -60,8 +76,23 @@ jobs:
     - name: 安装依赖
       run: pip install -r requirements.txt
 
-    - name: 运行 (账号2)
-      run: python -u rainyun.py
+    - name: 安装系统依赖 (Chrome 真实渲染 + Xvfb 虚拟显示)
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb x11vnc libnss3 libatk-bridge2.0-0 libgtk-3-0 \
+          libgbm-dev libasound2 libxss1 libx11-xcb1 fonts-wqy-zenhei fonts-wqy-microhei
+        wget -q -O chrome.deb "https://dl.google.com/linux/direct/google-stable_current_amd64.deb"
+        sudo dpkg -i chrome.deb
+        CHROME_VERSION=$(google-chrome --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+        wget -q -O /tmp/chromedriver.zip "https://chromedriver.storage.googleapis.com/${CHROME_VERSION}/chromedriver_linux64.zip"
+        unzip -o -d /opt/chromedriver /tmp/chromedriver.zip
+        mkdir -p /usr/local/share/chromedriver-linux64
+        sudo mv /opt/chromedriver/chromedriver /usr/local/share/chromedriver-linux64/
+        echo "CHROME_BIN=$(which google-chrome)" >> "$GITHUB_ENV"
+        echo "CHROMEDRIVER_PATH=/usr/local/share/chromedriver-linux64/chromedriver" >> "$GITHUB_ENV"
+
+    - name: 运行 (账号2) — Xvfb 真实渲染
+      run: xvfb-run -a -s "-screen 0 1920x1080x24" python -u rainyun.py
       env:
         RAINYUN_USER: ${{ secrets.RAINYUN_USER_2 }}
         RAINYUN_PWD: ${{ secrets.RAINYUN_PWD_2 }}

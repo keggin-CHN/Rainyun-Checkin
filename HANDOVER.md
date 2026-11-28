@@ -175,23 +175,29 @@
 即便换到韩国机房 IP，服务端也判定该账户当前会话可疑，不下发腾讯防水墙资源。
 唯一可行解法只剩**联系雨云方**或**换一个未被风控标记的新账户**——前端/网络层改不动。
 
-### 真正根因（已实锤，推翻上一条「账户拉黑」的判断）
+### 真正根因（已实锤，推翻「JS 点击 / IP 段 / 账户拉黑」三个判断）
 
-用真实账号 + 本机 Edge headful 复现，结合截图，真正的失败链是：
+用真实账号 + 本机 Edge 反复对照，真正的失败链是：
 
-1. 点"500 积分"奖励按钮用的是 **JS 合成点击**（`execute_script("arguments[0].click()")`，`isTrusted=false`）；
-2. 这个非可信手势传到**腾讯防水墙**，被判定为「非真实用户」，弹出顶部橙框「**人机验证失败，请重试**」；
-3. 于是签到提交请求被服务端拒（`/user` **403**），验证码 iframe 无法正常走通，卡片头停在「去签到」。
+1. **雨云前端在 headless(无头)浏览器下，根本不向页面注入腾讯防水墙 SDK**——
+   实测 `typeof TencentCaptcha === undefined`，页面里**没有任何 captcha/tencent 的 `<script>` 标签**，
+   验证码 iframe 因此**永不弹出**。
+2. 没有 SDK → 没有验证码 → 签到提交请求被服务端 403 → 卡片头停在「去签到」。
+3. 对照：本机 **headful 真实浏览器**（含手动）下前端会注入 SDK、验证码正常弹出、签到成功。
 
-**对照实验：** 同一会话里改用 `ActionChains` 真实鼠标点击（`isTrusted=true`），`/user` 立刻变 **200**。
-差异完全就是「可信手势 vs 合成手势」。手动浏览器能成功也正是因为是真实点击。
+**关键开关不是「可信点击」也不是「出口 IP」，而是 headless vs headful 渲染。**
+（中途曾误判为「ActionChains 真实点击」，那个改动仍保留——真实点击确实让 `/user` 更稳，
+但单独改它不足以让 headless 弹出验证码，因为 headless 下 SDK 压根没加载。）
 
-**修复（已提交）：** `click_daily_sign_reward_button` 把 JS 合成点击改成 `ActionChains` 真实点击，
-JS 点击仅作兜底。这是本轮真正能解决问题的改动。
+**修复（已提交）：**
+- `init_selenium` linux 分支：去掉 `--headless`，改为 **headful**；
+- `checkin.yml`：安装 `xvfb` + Chrome + chromedriver，用 `xvfb-run -a -s "-screen 0 1920x1080x24" python -u rainyun.py`
+  在 GitHub runner 上以虚拟显示跑真实渲染 Chrome；
+- `click_daily_sign_reward_button` 用 `ActionChains` 真实点击（更稳，JS 点击兜底）。
 
-> 注意：今天两账号都已手动签过，无法立刻验证"iframe 弹出"——需在一个**未签到**的日期
-> 让定时任务自然跑一次确认端到端成功。判断"今日已签到"时不要依赖 `body` 文本含「已完成」
-> （右边"绑定邮箱 已完成"等任务也会命中），应以卡片头文案或积分增加为准。
+**待验证：** 需在一个**未签到**的日期跑一次 Xvfb 版 Checkin，确认
+`已点击奖励按钮 → 验证码 iframe 弹出 → show-success → 已签到`。今天两账号都已签过，
+只能看到「已完成跳过」，无法验证 iframe 弹出那一步。
 
 ---
 

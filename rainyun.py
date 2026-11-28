@@ -206,9 +206,12 @@ def init_selenium(debug: bool, linux: bool) -> WebDriver:
     if debug:
         ops.add_experimental_option("detach", True)
     if linux:
-        # 用新版 headless（Chrome 112+）。旧版 --headless 对点选类验证码的鼠标/渲染行为
-        # 与真实浏览器差异大，本地实测 --headless=new 下 ICR+点击+提交对真实验证码 3/3 通过。
-        ops.add_argument("--headless=new")
+        # 关键：必须用 Xvfb 提供虚拟显示，让 Chrome 以「真实(headful)」模式渲染。
+        # 实测：headless(旧/新)下，雨云前端检测到无头特征，根本不下发腾讯防水墙 SDK
+        # （typeof TencentCaptcha === undefined、页面无 captcha script），验证码 iframe 永不弹出，
+        # 签到请求被服务端 403。只有真实渲染环境(headful，哪怕是 Xvfb 虚拟屏)前端才会注入 SDK。
+        # 因此这里不再用 --headless，改为 headful + Xvfb(DISPLAY 由 CI 设好)。
+        # 保留 --no-sandbox / --window-size；去掉 --headless。
         ops.add_argument("--disable-gpu")
         ops.add_argument("--disable-dev-shm-usage")
         # 设置 Chromium 二进制路径（支持 ARM 和 AMD64）
