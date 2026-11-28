@@ -1235,20 +1235,33 @@ def run():
                 logger.error(f"验证码重试次数过多，任务失败。当前页面状态: {ctx.driver.current_url}")
                 raise Exception("验证码识别重试次数过多，签到失败")
         except TimeoutException:
-            # 诊断：风控拦截时常见“DOM 里只有占位 iframe + /user 403”，把现状打出来便于复盘
+            # 诊断：风控拦截时常见“DOM 里只有占位 iframe + /user 403”，把现状打出来便于复盘。
+            # 注意：腾讯新版本可能改用非 iframe 渲染（console 有验证码日志但无 tcaptcha iframe），
+            # 这里把页面里「所有 iframe」与「疑似验证码元素」全部打出来。
             try:
-                frames = ctx.driver.find_elements(By.XPATH, CAPTCHA_IFRAME_XPATH)
-                sizes = []
-                for f in frames:
+                all_frames = ctx.driver.find_elements(By.TAG_NAME, "iframe")
+                frame_desc = []
+                for f in all_frames:
                     try:
                         s = f.size or {}
-                        sizes.append(f"{f.get_attribute('id')}={s.get('width')}x{s.get('height')}")
+                        frame_desc.append(
+                            f"id={f.get_attribute('id')} src={str(f.get_attribute('src'))[:60]} "
+                            f"{s.get('width')}x{s.get('height')}")
                     except Exception:
-                        pass
-                logger.warning(
-                    f"未检测到可见验证码 iframe（DOM 内 tcaptcha iframe: {sizes}），"
-                    "可能是风控未放行，继续核验签到状态"
-                )
+                        continue
+                logger.warning(f"未检测到可见验证码 iframe；页面全部 iframe ({len(all_frames)}): {frame_desc}")
+                # 疑似验证码元素（div 渲染的验证码）
+                suspects = ctx.driver.execute_script(
+                    "return Array.from(document.querySelectorAll('iframe, [id*=\"tc\"], [class*=\"tcaptcha\"], [class*=\"captcha\"]'))"
+                    ".slice(0, 20).map(function(e){return e.tagName+'#'+e.id+'.'+String(e.className).slice(0,50)})")
+                logger.warning(f"疑似验证码元素: {suspects}")
+                try:
+                    os.makedirs("captcha_debug", exist_ok=True)
+                    with open(os.path.join("captcha_debug", "page_no_iframe.png"), "wb") as fh:
+                        fh.write(ctx.driver.get_screenshot_as_png())
+                    logger.info("已保存无 iframe 现场截图 captcha_debug/page_no_iframe.png")
+                except Exception as e:
+                    logger.debug(f"保存现场截图失败: {e}")
             except Exception:
                 logger.warning("未检测到可见验证码 iframe，已检查签到弹窗，继续核验签到状态")
         finally:
