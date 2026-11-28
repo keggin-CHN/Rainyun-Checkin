@@ -1010,8 +1010,20 @@ def click_daily_sign_reward_button(driver: WebDriver, timeout: int = 10) -> bool
             pass
         return False
     reward_text = re.sub(r"\s+", " ", (reward_btn.get_attribute("innerText") or reward_btn.text or "").strip())
-    driver.execute_script("arguments[0].click();", reward_btn)
-    logger.info(f"已点击每日签到弹窗奖励按钮: [{reward_text}]")
+    # 关键修复：必须用「真实可信用户手势」（isTrusted=true）点击奖励按钮。
+    # 旧代码用 execute_script("arguments[0].click()") 是 JS 合成点击（isTrusted=false），
+    # 腾讯防水墙（人机验证）会判定为非真实用户，直接判「人机验证失败」，导致签到请求被
+    # 服务端 403 拒绝、验证码 iframe 异常。手动浏览器能成功就是因为是真实点击。
+    # 用 ActionChains 模拟真实鼠标移动+点击；headless 下奖励按钮可见性可能误报 False，
+    # 所以不用 is_displayed() 当门槛，直接 move_to_element + click（move 会自动处理坐标）。
+    try:
+        ActionChains(driver).move_to_element(reward_btn).pause(0.4).click().perform()
+        logger.info(f"已点击每日签到弹窗奖励按钮: [{reward_text}]")
+    except Exception as e:
+        # 兜底：万一 ActionChains 失败（元素被遮挡等），退回到 JS 点击，但仍记录警告
+        logger.warning(f"奖励按钮 ActionChains 点击失败，退回 JS 点击: {type(e).__name__}")
+        driver.execute_script("arguments[0].click();", reward_btn)
+        logger.info(f"已点击每日签到弹窗奖励按钮(JS 兜底): [{reward_text}]")
     # 诊断：点击后弹窗文本（若变为“签到中…”说明 Vue 处理器已执行）
     try:
         import time as _t
