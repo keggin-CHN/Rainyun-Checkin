@@ -1147,6 +1147,22 @@ def run():
         header_text = get_daily_sign_header_text(ctx.driver)
         logger.info(f"每日签到模块当前文案: [{header_text}]")
 
+        # 0. 拟人预热：刚登录完立即点击签到是典型机器人特征，容易被风控直接拒掉
+        #    （表现为点奖励按钮后长时间不弹验证码 iframe、且 /user 返回 403）。
+        #    做少量随机滚动/停顿让行为更像真人，降低风控评分。
+        try:
+            ctx.driver.execute_script(
+                "window.scrollTo(0, 0); window.scrollTo(0, Math.floor(document.body.scrollHeight/3));"
+            )
+            time.sleep(random.uniform(1.5, 3.0))
+            ctx.driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
+            time.sleep(random.uniform(1.0, 2.5))
+            ctx.driver.execute_script("window.scrollTo(0, 0);")
+            time.sleep(random.uniform(0.5, 1.2))
+            logger.info("已执行拟人滚动预热")
+        except Exception as e:
+            logger.debug(f"拟人预热失败（忽略）: {e}")
+
         # 1. 先检查“每日签到”模块内部是否已经显示完成状态
         done_pattern = detect_daily_sign_done_pattern(ctx.driver)
         if done_pattern:
@@ -1191,12 +1207,35 @@ def run():
                 # 新版前端：点击“去签到”后先弹出“每日签到”弹窗，需在弹窗中点击奖励按钮才会触发验证码
                 if not click_daily_sign_reward_button(ctx.driver, timeout=max(8, timeout)):
                     raise
-                switch_to_visible_captcha_frame(ctx.driver, timeout=max(8, timeout))
+                try:
+                    switch_to_visible_captcha_frame(ctx.driver, timeout=max(8, timeout))
+                except TimeoutException:
+                    # 风控可能未真正弹出 iframe（/user 返回 403 时常见）。再点一次奖励按钮并重等一次，
+                    # 比直接判失败更稳：很多情况下第二次提交请求会放行并弹出验证码。
+                    logger.warning("点奖励后未检测到验证码 iframe，重新点击奖励按钮再等一次")
+                    time.sleep(random.uniform(1.0, 2.0))
+                    click_daily_sign_reward_button(ctx.driver, timeout=max(8, timeout))
+                    switch_to_visible_captcha_frame(ctx.driver, timeout=max(10, timeout + 5))
             if not process_captcha(ctx):
                 logger.error(f"验证码重试次数过多，任务失败。当前页面状态: {ctx.driver.current_url}")
                 raise Exception("验证码识别重试次数过多，签到失败")
         except TimeoutException:
-            logger.warning("未检测到可见验证码 iframe，已检查签到弹窗，继续核验签到状态")
+            # 诊断：风控拦截时常见“DOM 里只有占位 iframe + /user 403”，把现状打出来便于复盘
+            try:
+                frames = ctx.driver.find_elements(By.XPATH, CAPTCHA_IFRAME_XPATH)
+                sizes = []
+                for f in frames:
+                    try:
+                        s = f.size or {}
+                        sizes.append(f"{f.get_attribute('id')}={s.get('width')}x{s.get('height')}")
+                    except Exception:
+                        pass
+                logger.warning(
+                    f"未检测到可见验证码 iframe（DOM 内 tcaptcha iframe: {sizes}），"
+                    "可能是风控未放行，继续核验签到状态"
+                )
+            except Exception:
+                logger.warning("未检测到可见验证码 iframe，已检查签到弹窗，继续核验签到状态")
         finally:
             ctx.driver.switch_to.default_content()
 
