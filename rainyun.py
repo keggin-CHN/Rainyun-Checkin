@@ -1224,25 +1224,29 @@ def run():
             raise Exception("未找到每日签到领取按钮，且每日签到模块未显示已签到状态")
 
         logger.info("处理验证码")
+        iframe_entered = False
         try:
             switch_to_new_window_if_opened(ctx.driver, window_handles_before_click)
             log_sign_modal_diagnostic(ctx.driver, "点击卡片按钮后")
             try:
                 switch_to_visible_captcha_frame(ctx.driver, timeout=max(8, timeout))
+                iframe_entered = True
             except TimeoutException:
                 # 新版前端：点击“去签到”后先弹出“每日签到”弹窗，需在弹窗中点击奖励按钮才会触发验证码
                 if not click_daily_sign_reward_button(ctx.driver, timeout=max(8, timeout)):
                     raise
+                # 关键：点完奖励后【绝不再重新点击】。
+                # 雨云自家验证码(cap.rainyun.cn)对低风险会话是“无感放行”：
+                # 不弹 iframe，点一下等 20-40s 自动通过(实测 30s 内 API 全 200、签到完成)。
+                # 之前 15s 等不到 iframe 就再点一次，等于在第一个挑战未完成时又发起新挑战，
+                # 服务端判异常 → 全部 403。所以这里只耐心等 iframe(可见挑战)，
+                # 等不到就当作无感放行处理，把判定交给后面的签到状态核验。
                 try:
-                    switch_to_visible_captcha_frame(ctx.driver, timeout=max(8, timeout))
+                    switch_to_visible_captcha_frame(ctx.driver, timeout=25)
+                    iframe_entered = True
                 except TimeoutException:
-                    # 风控可能未真正弹出 iframe（/user 返回 403 时常见）。再点一次奖励按钮并重等一次，
-                    # 比直接判失败更稳：很多情况下第二次提交请求会放行并弹出验证码。
-                    logger.warning("点奖励后未检测到验证码 iframe，重新点击奖励按钮再等一次")
-                    time.sleep(random.uniform(1.0, 2.0))
-                    click_daily_sign_reward_button(ctx.driver, timeout=max(8, timeout))
-                    switch_to_visible_captcha_frame(ctx.driver, timeout=max(10, timeout + 5))
-            if not process_captcha(ctx):
+                    logger.info("25s 内无验证码 iframe —— 判定为无感放行路径，继续核验签到状态")
+            if iframe_entered and not process_captcha(ctx):
                 logger.error(f"验证码重试次数过多，任务失败。当前页面状态: {ctx.driver.current_url}")
                 raise Exception("验证码识别重试次数过多，签到失败")
         except TimeoutException:
@@ -1279,10 +1283,10 @@ def run():
             ctx.driver.switch_to.default_content()
 
         # 3. 验证码处理后，确认“每日签到”模块确实变为完成状态（或积分增加）
-        # 腾讯防水墙对低风险会话是「无感放行」：根本不弹点选题，直接通过。
-        # 此时无 iframe 是正常的，卡片头会先停在「正在签到」过渡态再变「已完成」，
-        # 所以这里轮询久一点（20s），避免把成功误判为失败。
-        done_pattern = wait_daily_sign_done_pattern(ctx.driver, timeout=20)
+        # 雨云自家验证码(cap.rainyun.cn)对低风险会话是「无感放行」：根本不弹点选题，
+        # 点完奖励等 20-40s 自动通过（实测 30s 内 API 全 200、签到完成）。
+        # 所以这里轮询久一点（40s），避免把成功误判为失败。
+        done_pattern = wait_daily_sign_done_pattern(ctx.driver, timeout=40)
         time.sleep(2)
         current_points = read_current_points(ctx, timeout=timeout)
 
