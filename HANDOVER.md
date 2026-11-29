@@ -221,6 +221,22 @@
 脚本走「未检测到 iframe」分支，若卡片头在 12s 内还停在「正在签到」过渡态，
 `wait_daily_sign_done_pattern` 超时误判。后续可加：无 iframe 时轮询卡片文案更长（如 20s）。
 
+## 8. 2026-11-29 本机自启动方案（当前部署形态）
+
+GitHub Actions 出口 IP（Azure 段）被雨云风控，签到 API 一律 403（登录不受影响），
+CI 路线放弃，改为**本机 Windows 开机自启动**：
+
+- `init_selenium` Windows 分支：默认 Edge（Selenium Manager 自动配驱动），失败退回 Chrome；
+- `run()` 环境检测：`sys.platform` 自动判断，`RAINYUN_FORCE_LINUX=1` 可强制；
+- `雨云签到.bat`：双账号顺序跑，清代理环境变量（本机 127.0.0.1:10808 代理会劫持 Selenium 通信），
+  结束显示 SUMMARY；两个 bat 已进 `.gitignore`（**仓库是 public 的，凭据绝不入库**）；
+- 凭据存 HKCU 用户环境变量 `RAINYUN_USER_1/PWD_1/USER_2/PWD_2`；
+- 自启动注册在 `HKCU\...\Run`（键名 `RainyunCheckin`），登录后自动运行。
+
+**账号 2（1428595503@qq.com）被风控**：本机/代理/runner 全部 403，同机同代码账号 1 正常。
+疑似前两天 runner 连续 40+ 次失败触发。属临时风控，数日后可能自动解除；
+期间账号 2 手动签到即可，bat 无需改动。
+
 ---
 
 ## 6. 运行与验证
