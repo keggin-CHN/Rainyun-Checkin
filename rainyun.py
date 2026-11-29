@@ -194,13 +194,11 @@ def init_selenium(debug: bool, linux: bool) -> WebDriver:
     ops = Options()
     ops.add_argument("--no-sandbox")
     ops.add_argument("--window-size=1920,1080")
-    # 反自动化检测：真实 UA + 去掉 Chrome 的「正受自动化软件控制」痕迹。
-    # 腾讯防水墙（本次签到验证码）会检测 navigator.webdriver/自动化特征，
-    # 一旦识别为脚本，即使点选完全正确也会静默判定失败（实测连续 40+ 次未通过）。
-    ops.add_argument(
-        "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    )
+    # 反自动化检测：去掉 Chrome 的「正受自动化软件控制」痕迹。
+    # 注意：不再伪造 UA！之前硬编码 Chrome/131 UA 与真实引擎(158+)不匹配，
+    # UA 版本 vs JS 特征(navigator.userAgentData / chrome 对象)不一致正是腾讯防水墙
+    # 判定自动化的经典特征（会话表现为「人机验证失败」橙框、不下发挑战 iframe）。
+    # headful 真实渲染下用浏览器自己的 UA 最稳。
     ops.add_experimental_option("excludeSwitches", ["enable-automation"])
     ops.add_experimental_option("useAutomationExtension", False)
     if debug:
