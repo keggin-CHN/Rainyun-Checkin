@@ -223,7 +223,19 @@ def init_selenium(debug: bool, linux: bool) -> WebDriver:
         else:
             driver = webdriver.Chrome(service=Service("./chromedriver"), options=ops)
     else:
-        driver = webdriver.Chrome(service=Service("chromedriver.exe"), options=ops)
+        # Windows 本机：默认用 Edge（Windows 自带，实测能过腾讯验证）；
+        # Selenium Manager 自动下载/匹配 msedgedriver，无需手动装驱动。
+        from selenium.webdriver.edge.options import Options as EdgeOptions
+        edge_ops = EdgeOptions()
+        edge_ops.add_argument("--no-sandbox")
+        edge_ops.add_argument("--window-size=1920,1080")
+        edge_ops.add_experimental_option("excludeSwitches", ["enable-automation"])
+        edge_ops.add_experimental_option("useAutomationExtension", False)
+        try:
+            driver = webdriver.Edge(options=edge_ops)
+        except Exception as e:
+            logger.warning(f"Edge 启动失败，改用 Chrome: {e}")
+            driver = webdriver.Chrome(options=ops)
     driver.set_window_size(1920, 1080)
     logger.info(f"浏览器窗口尺寸: {driver.get_window_size()}")
     # 采集浏览器 console 错误，便于定位前端交互问题
@@ -1100,8 +1112,9 @@ def run():
         pwd = os.environ.get("RAINYUN_PWD", "")
         # GitHub Action 无状态
         debug = True
-        # GitHub Actions 环境一定是linux
-        linux = True
+        # 自动检测运行环境：Linux 上默认走 CI/容器分支（可用 RAINYUN_FORCE_LINUX=1 覆盖），
+        # Windows 本机走 Edge 分支。
+        linux = os.environ.get("RAINYUN_FORCE_LINUX") == "1" or sys.platform.startswith("linux")
 
         # 检查必要配置
         if not user or not pwd:

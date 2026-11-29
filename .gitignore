@@ -38,3 +38,7 @@ backup/
 
 # Captcha debug artifacts
 captcha_debug/
+
+# 本机自启动脚本(含凭据, 严禁提交)
+注册自启动.bat
+雨云签到.bat
