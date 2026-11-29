@@ -1266,7 +1266,10 @@ def run():
             ctx.driver.switch_to.default_content()
 
         # 3. 验证码处理后，确认“每日签到”模块确实变为完成状态（或积分增加）
-        done_pattern = wait_daily_sign_done_pattern(ctx.driver, timeout=12)
+        # 腾讯防水墙对低风险会话是「无感放行」：根本不弹点选题，直接通过。
+        # 此时无 iframe 是正常的，卡片头会先停在「正在签到」过渡态再变「已完成」，
+        # 所以这里轮询久一点（20s），避免把成功误判为失败。
+        done_pattern = wait_daily_sign_done_pattern(ctx.driver, timeout=20)
         time.sleep(2)
         current_points = read_current_points(ctx, timeout=timeout)
 
