@@ -1135,10 +1135,13 @@ def run():
         
         logger.info("初始化 Selenium")
         driver = init_selenium(debug=debug, linux=linux)
-        
-        # 过 Selenium 检测：注入 stealth.min.js + 兜底隐藏 navigator.webdriver。
-        # 必须在 driver.get() 之前执行，才能覆盖首次加载的登录页及其后的验证码 iframe。
-        _apply_stealth(driver)
+
+        # 不再注入 stealth.min.js！
+        # 实测对照：不注入 stealth 的裸会话 3/3 签到成功（API 全 200），
+        # 注入 stealth.min.js 的会话全部 403。stealth 是为 puppeteer 设计的指纹伪造脚本，
+        # 修改 navigator 等属性的方式（Object.defineProperty + getter 特征）反而成了
+        # 雨云自家验证码(cap.rainyun.cn)的检测标记——「反检测脚本被反检测」。
+        # Edge/Chrome 原生会话本身就能过无感放行，什么都不注入才是最优解。
         
         wait = WebDriverWait(driver, timeout)
         temp_dir = tempfile.mkdtemp(prefix="rainyun-")
