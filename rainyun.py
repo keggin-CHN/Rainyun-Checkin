@@ -231,6 +231,9 @@ def init_selenium(debug: bool, linux: bool) -> WebDriver:
         edge_ops.add_argument("--window-size=1920,1080")
         edge_ops.add_experimental_option("excludeSwitches", ["enable-automation"])
         edge_ops.add_experimental_option("useAutomationExtension", False)
+        # 诊断模式：启用性能日志（含 Web Worker 网络请求）
+        if os.environ.get("RAINYUN_API_HOOK") == "1":
+            edge_ops.set_capability("ms:loggingPrefs", {"performance": "ALL", "browser": "ALL"})
         try:
             driver = webdriver.Edge(options=edge_ops)
         except Exception as e:
@@ -257,6 +260,121 @@ _STEALTH_FALLBACK = r"""
     } catch (e) {}
 })();
 """
+
+# 诊断用：hook fetch/XHR，记录所有 API 请求的状态码与响应体。
+# 仅当环境变量 RAINYUN_API_HOOK=1 时注入，正常运行为零开销。
+_API_HOOK_JS = r"""
+(function(){
+  if (window.__apiHooked) return;
+  window.__apiHooked = true;
+  window.__apiLog = [];
+  const push = function(method, url, status, body) {
+    try {
+      window.__apiLog.push({t: Date.now() % 100000, m: method,
+                            u: String(url).slice(0, 150), s: status,
+                            b: String(body).slice(0, 600)});
+    } catch(e){}
+  };
+  const origFetch = window.fetch;
+  window.fetch = async function(...args) {
+    const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+    const method = (args[1] && args[1].method) || 'GET';
+    let res;
+    try { res = await origFetch.apply(this, args); } catch(e) { throw e; }
+    try {
+      const clone = res.clone();
+      clone.text().then(function(b){ push(method, url, res.status, b); }).catch(function(){});
+    } catch(e){}
+    return res;
+  };
+  const origOpen = XMLHttpRequest.prototype.open;
+  const origSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function(method, url) {
+    this.__url = url; this.__method = method;
+    return origOpen.apply(this, arguments);
+  };
+  XMLHttpRequest.prototype.send = function() {
+    this.addEventListener('load', function() {
+      push(this.__method, this.__url, this.status, this.responseText);
+    });
+    return origSend.apply(this, arguments);
+  };
+  // sendBeacon 也记录
+  if (navigator.sendBeacon) {
+    const origBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function(url, data) {
+      try { push('BEACON', url, 0, (data && data.toString) ? data.toString().slice(0,200) : ''); } catch(e){}
+      return origBeacon(url, data);
+    };
+  }
+  // 记录 cap 相关全局错误
+  window.addEventListener('error', function(ev){
+    try { push('JS-ERROR', String(ev.message).slice(0,150), -1, String(ev.error && ev.error.stack || '').slice(0,300)); } catch(e){}
+  });
+  window.addEventListener('unhandledrejection', function(ev){
+    try { push('PROMISE-REJ', String(ev.reason && ev.reason.message || ev.reason).slice(0,150), -1, ''); } catch(e){}
+  });
+})();
+"""
+
+
+def dump_api_log(driver: WebDriver) -> None:
+    """RAINYUN_API_HOOK=1 时，把页面记录的所有 API 调用打到日志并落盘。"""
+    try:
+        entries = driver.execute_script("return window.__apiLog || []")
+    except Exception as e:
+        logger.warning(f"读取 API 日志失败: {e}")
+        return
+    if not entries:
+        logger.warning("[api-hook] 未捕获任何 API 调用")
+        return
+    logger.info(f"[api-hook] 共捕获 {len(entries)} 条 API 调用：")
+    for e in entries:
+        flag = " <<<" if (e.get("s") or 0) >= 400 else ""
+        logger.info(f"[api-hook] {e.get('m')} {e.get('u')} -> {e.get('s')}{flag}")
+        if (e.get("s") or 0) >= 400:
+            logger.info(f"[api-hook]     BODY: {e.get('b')}")
+    try:
+        os.makedirs("captcha_debug", exist_ok=True)
+        with open(os.path.join("captcha_debug", "api_log.json"), "w", encoding="utf-8") as f:
+            json.dump(entries, f, ensure_ascii=False, indent=2)
+        logger.info("[api-hook] 已写入 captcha_debug/api_log.json")
+    except Exception as e:
+        logger.debug(f"写入 API 日志失败: {e}")
+    # 所有级别的浏览器 console（不过滤 SEVERE），看前端是否报错
+    try:
+        logs = driver.get_log("browser")
+        logger.info(f"[api-hook] 浏览器 console {len(logs)} 条：")
+        for entry in logs:
+            logger.info(f"[console:{entry.get('level')}] {(entry.get('message') or '')[:250]}")
+    except Exception as e:
+        logger.debug(f"读取 console 失败: {e}")
+    # 性能日志（覆盖 Web Worker 的网络请求，JS hook 抓不到 worker 里的 fetch）
+    try:
+        perf = driver.get_log("performance")
+        reqs = []
+        for entry in perf:
+            try:
+                msg = json.loads(entry["message"])["message"]
+                m = msg.get("method")
+                if m == "Network.requestWillBeSent":
+                    url = msg["params"]["request"]["url"]
+                    if any(k in url for k in ("cap.", "captcha", "challenge", "rainyun.cn")):
+                        reqs.append(("REQ", msg["params"]["request"].get("method"), url[:130]))
+                elif m == "Network.responseReceived":
+                    url = msg["params"]["response"]["url"]
+                    if any(k in url for k in ("cap.", "captcha", "challenge", "rainyun.cn")):
+                        reqs.append(("RESP", str(msg["params"]["response"].get("status")), url[:130]))
+                elif m == "Network.loadingFailed":
+                    reqs.append(("FAIL", str(msg["params"].get("errorText")), str(msg["params"].get("type"))))
+            except Exception:
+                continue
+        logger.info(f"[perf] 网络事件 {len(reqs)} 条（cap/challenge/rainyun）：")
+        for kind, a, b in reqs[-60:]:
+            logger.info(f"[perf] {kind} {a} {b}")
+    except Exception as e:
+        logger.debug(f"读取 performance 日志失败: {e}")
+
 
 
 def _load_stealth_js() -> str:
@@ -1038,14 +1156,67 @@ def click_daily_sign_reward_button(driver: WebDriver, timeout: int = 10) -> bool
         driver.execute_script("arguments[0].click();", reward_btn)
         logger.info(f"已点击每日签到弹窗奖励按钮(JS 兜底): [{reward_text}]")
     # 诊断：点击后弹窗文本（若变为“签到中…”说明 Vue 处理器已执行）
+    # 注意：这里只等一下下（0.3s）——新版 Cap「点击验证」组件点奖励后约 1s 出现，
+    # 窗口很短，必须尽快交给 trigger_cap_widget 去点它；诊断输出延后不影响正确性。
     try:
         import time as _t
-        _t.sleep(1.5)
+        _t.sleep(0.3)
         log_sign_modal_diagnostic(driver, "点击奖励按钮后")
         log_browser_console_errors(reward_btn.parent)
     except Exception:
         pass
     return True
+
+
+def _cap_widget_state(driver: WebDriver):
+    """读取 <cap-widget> 内部状态（'initial'/'solving'/'solved'/None=不存在）。"""
+    widgets = driver.find_elements(By.CSS_SELECTOR, "cap-widget")
+    if not widgets:
+        return None
+    try:
+        return driver.execute_script(
+            "var w=arguments[0]; if(!w.shadowRoot) return 'no-shadow';"
+            "var c=w.shadowRoot.querySelector('.captcha');"
+            "return c ? (c.getAttribute('data-state') || 'initial') : 'no-cap';",
+            widgets[0])
+    except Exception:
+        return "unknown"
+
+
+def trigger_cap_widget(driver: WebDriver, timeout: int = 30) -> bool:
+    """触发新版签到验证码 Cap.js 的 <cap-widget>（初始态文案「点击验证」）。
+
+    关键：这是「点击验证」型工作量证明组件，必须收到一次**真实鼠标点击**才会
+    POST cap.rainyun.cn/<id>/challenge → 本地算 PoW → 提交 token。自动化里没人点
+    它就会永远卡在「正在签到」，签到请求也永远不会发出（这是此前所有失败的真正原因）。
+    这里轮询 widget 状态：未完成就真实点击唤醒；已 solved 则直接返回。
+    返回 True 表示找到过 cap-widget 并已处理（不代表一定成功，最终以签到状态为准）。
+    """
+    end = time.time() + timeout
+    saw_widget = False
+    last_click = 0.0
+    while time.time() < end:
+        state = _cap_widget_state(driver)
+        if state is None:
+            # widget 还没出现；稍等（点奖励后需要一两秒才挂载）
+            time.sleep(1)
+            continue
+        saw_widget = True
+        if state in ("solved", "success", "done"):
+            logger.info(f"Cap 验证组件已完成（state={state}）")
+            return True
+        now = time.time()
+        # 每 2.5s 最多点一次（避免重复点击打断解题）
+        if now - last_click >= 2.5:
+            try:
+                w = driver.find_element(By.CSS_SELECTOR, "cap-widget")
+                ActionChains(driver).move_to_element(w).pause(0.25).click().perform()
+                last_click = now
+                logger.info(f"已点击 Cap 验证组件「点击验证」（state={state}）")
+            except Exception as e:
+                logger.warning(f"点击 Cap 验证组件失败: {type(e).__name__}: {e}")
+        time.sleep(1)
+    return saw_widget
 
 
 def click_daily_sign_dialog_action(driver: WebDriver) -> bool:
@@ -1142,6 +1313,15 @@ def run():
         # 修改 navigator 等属性的方式（Object.defineProperty + getter 特征）反而成了
         # 雨云自家验证码(cap.rainyun.cn)的检测标记——「反检测脚本被反检测」。
         # Edge/Chrome 原生会话本身就能过无感放行，什么都不注入才是最优解。
+
+        # 诊断钩子（RAINYUN_API_HOOK=1 时启用）：抓取所有 API 请求/响应，便于定位 403。
+        if os.environ.get("RAINYUN_API_HOOK") == "1":
+            try:
+                driver.execute_cdp_cmd(
+                    "Page.addScriptToEvaluateOnNewDocument", {"source": _API_HOOK_JS})
+                logger.info("[api-hook] 已注入 API 抓包脚本")
+            except Exception as e:
+                logger.warning(f"[api-hook] 注入失败: {e}")
         
         wait = WebDriverWait(driver, timeout)
         temp_dir = tempfile.mkdtemp(prefix="rainyun-")
@@ -1232,23 +1412,26 @@ def run():
             switch_to_new_window_if_opened(ctx.driver, window_handles_before_click)
             log_sign_modal_diagnostic(ctx.driver, "点击卡片按钮后")
             try:
-                switch_to_visible_captcha_frame(ctx.driver, timeout=max(8, timeout))
+                # 旧流程：点卡片后若直接弹腾讯 iframe 验证码（短超时探测）
+                switch_to_visible_captcha_frame(ctx.driver, timeout=4)
                 iframe_entered = True
             except TimeoutException:
-                # 新版前端：点击“去签到”后先弹出“每日签到”弹窗，需在弹窗中点击奖励按钮才会触发验证码
+                # 新版前端：点击“去签到”后先弹“每日签到”弹窗，需点奖励按钮才触发验证码
                 if not click_daily_sign_reward_button(ctx.driver, timeout=max(8, timeout)):
                     raise
-                # 关键：点完奖励后【绝不再重新点击】。
-                # 雨云自家验证码(cap.rainyun.cn)对低风险会话是“无感放行”：
-                # 不弹 iframe，点一下等 20-40s 自动通过(实测 30s 内 API 全 200、签到完成)。
-                # 之前 15s 等不到 iframe 就再点一次，等于在第一个挑战未完成时又发起新挑战，
-                # 服务端判异常 → 全部 403。所以这里只耐心等 iframe(可见挑战)，
-                # 等不到就当作无感放行处理，把判定交给后面的签到状态核验。
-                try:
-                    switch_to_visible_captcha_frame(ctx.driver, timeout=25)
-                    iframe_entered = True
-                except TimeoutException:
-                    logger.info("25s 内无验证码 iframe —— 判定为无感放行路径，继续核验签到状态")
+                # 【关键】新版验证码是 Cap.js 的 <cap-widget>「点击验证」：
+                # 点奖励后 ~1s 出现，必须真实点击它才会发起 challenge 并解题；一旦错过窗口
+                # （或长时间等待后弹窗被关），就再也点不到了。所以这里必须【立刻】处理，
+                # 不能先去做 8s 的 iframe 探测。实测：点它后 1~2s 内签到完成。
+                cap_handled = trigger_cap_widget(ctx.driver, timeout=8)
+                if cap_handled:
+                    logger.info("已处理 Cap 验证组件（点击验证）")
+                else:
+                    try:
+                        switch_to_visible_captcha_frame(ctx.driver, timeout=8)
+                        iframe_entered = True
+                    except TimeoutException:
+                        logger.info("未发现 iframe / cap 组件 —— 按无感放行处理，继续核验签到状态")
             if iframe_entered and not process_captcha(ctx):
                 logger.error(f"验证码重试次数过多，任务失败。当前页面状态: {ctx.driver.current_url}")
                 raise Exception("验证码识别重试次数过多，签到失败")
@@ -1327,7 +1510,11 @@ def run():
 
     finally:
         # === 清理资源 ===
-        
+
+        # 0. 诊断钩子：关闭浏览器前先 dump API 日志
+        if driver and os.environ.get("RAINYUN_API_HOOK") == "1":
+            dump_api_log(driver)
+
         # 1. 关闭浏览器
         if driver:
             try:

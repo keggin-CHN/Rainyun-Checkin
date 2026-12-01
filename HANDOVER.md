@@ -278,6 +278,49 @@ Edge/Chrome 原生会话（`excludeSwitches` 去掉自动化提示）本来就�
 **教训：遇到「被检测」类问题，先试「什么都不伪造」的裸环境。**
 伪装本身（尤其是指纹级别的修改）往往比原装更可疑。
 
+## 11. 2026-12-01 真正的根因（已实锤）：Cap.js「点击验证」组件必须被点击
+
+**第 10 节的 stealth 结论也是错的。** 2026-12-01 早上 bat 仍失败（此时已无 stealth 注入），
+连「昨天 3/3 成功」的探针流程也在同一天失败——说明差异不在 stealth，而是**前端改版了**。
+
+用真实代码路径 + fetch/XHR + 性能日志（可覆盖 Worker）抓包，失败会话的稳定特征是：
+1. `GET /cap/wasm-0.0.8/cap_wasm_bg.wasm -> 200`（Cap 组件已加载）
+2. 但 **`POST cap.rainyun.cn/<id>/challenge` 从不发出** → 签到 token 永远拿不到
+
+现场 DOM 诊断（`live_probe.py`）发现点奖励后出现：
+- `div.modal-dialog.cap-captcha-dial`（320x939）
+- `<cap-widget>`（260x63），属性 **`data-cap-i18n-initial-state="点击验证"`**
+
+**这是 Cap.js 的「点击验证」组件：必须收到一次真实鼠标点击，才会
+POST challenge → 本地算工作量证明 → 提交 token。不点它就永远卡在「正在签到」。**
+
+逐秒时间线（`widget_timeline.py`，账号 2）：
+```
+t+1s: cap-widget 存在, state=initial
+      >>> 点击 cap-widget
+t+2s: state=done
+t+3s: 状态「已领取 500 积分，明天再来」, widget 消失
+最终卡片: 每日签到 已完成   ← 签到成功
+```
+
+于是两次签到（账号 1、账号 2）都在**手动点击 cap-widget 后瞬间完成**。
+
+**修复（本轮）：**
+- 新增 `trigger_cap_widget()`：轮询 `<cap-widget>` 的 shadow DOM 状态
+  （`.captcha[data-state]`），未完成就用 ActionChains 真实点击；
+- `run()`：点奖励按钮后**立刻**调用它（timeout 8s）——不能先做 iframe 探测，
+  否则错过窗口；iframe 探测作为兜底放后面；
+- `click_daily_sign_reward_button` 点击后的诊断等待从 1.5s 缩到 0.3s，保证及时点到。
+
+**关键认知：**
+- 雨云用的验证码是 **Cap.js（cap.rainyun.cn）**，不是腾讯防水墙；登录页那套才是腾讯的；
+- 它**有时自动解题**（此前偶发成功），**改版后需要用户点击**（今天是稳定失败）；
+- `navigator.webdriver=true` 完全不影响 cap-widget 解题（裸 Selenium 会话实测可过）；
+- 真正判断签到成功只认一件事：卡片文案变「已完成」。
+
+**验证状态：** 2026-12-01 两个账号都靠手动点 cap-widget 完成签到（机制已证实）。
+修复后的 `trigger_cap_widget` 端到端验证需等 2026-12-02 的定时任务 / 开机自启。
+
 ---
 
 ## 6. 运行与验证
