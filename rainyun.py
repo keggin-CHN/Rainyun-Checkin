@@ -1219,6 +1219,156 @@ def trigger_cap_widget(driver: WebDriver, timeout: int = 30) -> bool:
     return saw_widget
 
 
+# 雨云自家 Cap.js 验证码的站点 key（前端模块 44464：VUE_APP_CAP_SITE_KEY || "d70bd4ba88"）
+CAP_SITE_KEY = "d70bd4ba88"
+CAP_API_ENDPOINT = f"https://cap.rainyun.cn/{CAP_SITE_KEY}/"
+
+# 在页面里自建一个 <cap-widget>（高 z-index，盖在站点「人机验证」弹窗之上）。
+_CAP_SELF_SOLVE_INIT_JS = r"""
+window.__ryCapToken = null;
+window.__ryCapErr = null;
+var old = document.getElementById('ry-cap-host');
+if (old) old.remove();
+var host = document.createElement('div');
+host.id = 'ry-cap-host';
+host.style.cssText = 'position:fixed;left:20px;top:20px;z-index:2147483647;background:#fff;padding:10px;border:2px solid #f0ad4e;';
+var w = document.createElement('cap-widget');
+w.id = 'ry-cap-widget';
+w.setAttribute('data-cap-api-endpoint', arguments[0]);
+w.setAttribute('data-cap-lang', 'zh-cn');
+w.setAttribute('data-cap-i18n-initial-state', '点击验证');
+w.setAttribute('data-cap-i18n-solved-label', '完成验证');
+w.addEventListener('solve', function (e) {
+  try { window.__ryCapToken = (e.detail && e.detail.token) || ''; } catch (x) { window.__ryCapErr = String(x); }
+});
+w.addEventListener('error', function (e) {
+  try { window.__ryCapErr = 'widget-error: ' + JSON.stringify(e.detail); } catch (x) { window.__ryCapErr = 'widget-error'; }
+});
+host.appendChild(w);
+document.body.appendChild(host);
+return true;
+"""
+
+# 用页面自己的 axios 实例（Vue.prototype.$http）提交任务——自动带上 X-CSRF-Token / RYS 头。
+_CAP_SUBMIT_TASK_JS = r"""
+var done = arguments[arguments.length - 1];
+var token = window.__ryCapToken;
+if (!token) { done({ok: false, error: 'no cap token'}); return; }
+var payload = {task_name: arguments[0], reward: arguments[1], cap_token: token};
+var vm = document.getElementById('app') && document.getElementById('app').__vue__;
+if (vm && vm.$http) {
+  vm.$http.post('/user/reward/tasks', payload).then(function (r) {
+    done({ok: true, via: 'vue.$http', status: r.status, data: r.data});
+  }).catch(function (e) {
+    done({ok: false, via: 'vue.$http', error: String(e),
+          resp: e && e.response ? {status: e.response.status, data: e.response.data} : null});
+  });
+  return;
+}
+// 兜底：按 axios 拦截器的规则自己拼请求头
+var csrf = '';
+try { csrf = localStorage.getItem('X-CSRF-Token') || ''; } catch (x) {}
+var rys = String((window.fea || 0) + (Date.now() / 1000));
+fetch('https://api.v2.rainyun.com/user/reward/tasks', {
+  method: 'POST',
+  credentials: 'include',
+  headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf, 'RYS': rys},
+  body: JSON.stringify(payload)
+}).then(function (r) {
+  return r.text().then(function (t) { done({ok: r.ok, via: 'fetch', status: r.status, body: t.slice(0, 500)}); });
+}).catch(function (e) { done({ok: false, via: 'fetch', error: String(e)}); });
+"""
+
+
+def _cap_state_of(driver: WebDriver, selector: str):
+    """读取指定 <cap-widget> 元素内部状态（'initial'/'solving'/'solved'/None=不存在）。"""
+    elements = driver.find_elements(By.CSS_SELECTOR, selector)
+    if not elements:
+        return None
+    try:
+        return driver.execute_script(
+            "var w=arguments[0]; if(!w.shadowRoot) return 'no-shadow';"
+            "var c=w.shadowRoot.querySelector('.captcha');"
+            "return c ? (c.getAttribute('data-state') || 'initial') : 'no-cap';",
+            elements[0])
+    except Exception:
+        return "unknown"
+
+
+def solve_cap_and_submit(driver: WebDriver, task_name: str = "每日签到",
+                         reward: str = "point", timeout: int = 40):
+    """绕过站点「人机验证」弹窗：自建 Cap widget 解题，再用页面自己的 axios 提交任务。
+
+    背景（2026-12-02 实测）：点奖励后站点会挂载 .cap-captcha-dialog，但内部 <cap-widget>
+    不渲染（BModal 的 shown 未触发），于是 cap.rainyun.cn 的 challenge 和
+    POST /user/reward/tasks 永远不会发出。Cap 组件库本身已注册
+    （customElements.get('cap-widget') === true），所以可以自己建一个 widget 解题。
+
+    返回 (ok, detail)。成功时会刷新页面，让后续的「已完成」状态核验能看到结果。
+    """
+    try:
+        defined = driver.execute_script(
+            "return !!(window.customElements && window.customElements.get('cap-widget'));")
+    except Exception:
+        defined = False
+    if not defined:
+        logger.warning("Cap 组件库未注册，无法自建 widget")
+        return False, {"error": "cap-widget not defined"}
+
+    driver.execute_script(_CAP_SELF_SOLVE_INIT_JS, CAP_API_ENDPOINT)
+    logger.info("站点 Cap 弹窗未渲染，已自建 Cap 组件（点击验证）")
+
+    token = None
+    last_click = 0.0
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        token = driver.execute_script("return window.__ryCapToken || '';")
+        err = driver.execute_script("return window.__ryCapErr || '';")
+        if err:
+            logger.warning(f"自建 Cap 组件报错: {err}")
+            return False, {"error": err}
+        if token:
+            break
+        state = _cap_state_of(driver, "#ry-cap-widget")
+        now = time.time()
+        # 每 3s 最多点一次，避免重复点击打断解题
+        if state not in ("solved", "success", "done") and now - last_click >= 3:
+            try:
+                w = driver.find_element(By.CSS_SELECTOR, "#ry-cap-widget")
+                ActionChains(driver).move_to_element(w).pause(0.25).click().perform()
+                last_click = now
+                logger.info(f"已点击自建 Cap 组件（state={state}）")
+            except Exception as e:
+                logger.debug(f"点击自建 Cap 组件失败: {type(e).__name__}: {e}")
+        time.sleep(0.5)
+
+    if not token:
+        logger.error(f"自建 Cap 组件 {timeout}s 内未取得 token")
+        return False, {"error": "token timeout"}
+
+    logger.info(f"已取得 Cap token（len={len(token)}），提交签到任务")
+    try:
+        res = driver.execute_async_script(_CAP_SUBMIT_TASK_JS, task_name, reward)
+    except Exception as e:
+        logger.error(f"提交签到任务失败: {type(e).__name__}: {e}")
+        return False, {"error": str(e)}
+
+    logger.info(f"签到提交结果: {res}")
+    data = res.get("data") if isinstance(res, dict) else None
+    ok = bool(res and (res.get("ok") or (isinstance(data, dict) and data.get("code") == 200)))
+    if not ok:
+        return False, res
+
+    # 刷新页面，让 run() 后续对「每日签到」卡片的核验看到最新状态
+    try:
+        url = driver.current_url
+        driver.get(url)
+        time.sleep(2)
+    except Exception as e:
+        logger.debug(f"提交后刷新页面失败（忽略）: {e}")
+    return True, res
+
+
 def click_daily_sign_dialog_action(driver: WebDriver) -> bool:
     """兼容旧交互：在每日签到/转盘弹窗内点击确认签到；新版弹窗则点击奖励按钮。"""
     # 新版弹窗：点击奖励按钮（500 积分 / 抽奖券）后触发验证码
@@ -1428,10 +1578,18 @@ def run():
                     logger.info("已处理 Cap 验证组件（点击验证）")
                 else:
                     try:
-                        switch_to_visible_captcha_frame(ctx.driver, timeout=8)
+                        # 兼容旧版：极短探测一次验证码 iframe
+                        switch_to_visible_captcha_frame(ctx.driver, timeout=3)
                         iframe_entered = True
                     except TimeoutException:
-                        logger.info("未发现 iframe / cap 组件 —— 按无感放行处理，继续核验签到状态")
+                        # 2026-12-02 实测：站点会挂载「人机验证」弹窗，但内部 <cap-widget>
+                        # 经常不渲染（BModal 的 shown 未触发），challenge / submit 永不发出。
+                        # Cap 组件库本身已注册，这里自建 widget 解题并直接提交任务。
+                        ok, detail = solve_cap_and_submit(ctx.driver)
+                        if not ok:
+                            raise Exception(f"自建 Cap 组件解题/提交失败: {detail}")
+                        logger.info("已通过自建 Cap 组件完成签到提交")
+                        cap_handled = True
             if iframe_entered and not process_captcha(ctx):
                 logger.error(f"验证码重试次数过多，任务失败。当前页面状态: {ctx.driver.current_url}")
                 raise Exception("验证码识别重试次数过多，签到失败")

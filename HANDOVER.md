@@ -323,6 +323,68 @@ t+3s: 状态「已领取 500 积分，明天再来」, widget 消失
 
 ---
 
+## 12. 2026-12-02 第五层根因：站点 Cap 弹窗不渲染 `<cap-widget>`（已修复）
+
+**12-02 早上两个账号的开机自启全部失败**（08:27 / 08:29 都跑了、浏览器正常退出，但卡片仍是「去签到」）。
+当天 09:10 起用账号 1 实时复现并定位：
+
+1. 点「500 积分」后，站点**确实挂载了** `.cap-captcha-dialog`（「人机验证」弹窗，320x939），
+   Cap 组件库也已加载并注册（`customElements.get('cap-widget') === true`）；
+2. 但弹窗内部**始终没有渲染 `<cap-widget>`**（`document.querySelectorAll('cap-widget').length === 0`），
+   即 BModal 的 `shown` / `ready` 条件没有满足，所以根本没有可点的「点击验证」；
+3. 因此 `POST cap.rainyun.cn/<id>/challenge` 和 `POST /user/reward/tasks` **从未发出**
+   （fetch/XHR hook 里只有 GET），40s 后卡片仍是「去签到」。
+
+**两个干扰项（都不是原因）：**
+- 控制台里 `/user`、`/user/vip/list` 的 **403**：抓包显示登录后的请求其实全是 200，403 是页面早期/未登录请求；
+- `https://app.rainyun.com/fea` 的 `Uncaught SyntaxError: Unexpected token '<'`：站点自身坏脚本
+  （未登录的登录页也有），与签到无关。
+
+**修法（提交函数 `solve_cap_and_submit`）**：不再依赖站点弹窗。Cap 组件库已注册，直接在页面里
+自建一个高 z-index 的 `<cap-widget>`（endpoint `https://cap.rainyun.cn/d70bd4ba88/`），
+`ActionChains` 真实点击 → 等 `solve` 事件拿到 token → 用页面自己的 axios
+（`#app.__vue__.$http`）提交：
+
+```
+POST /user/reward/tasks {task_name:"每日签到", reward:"point", cap_token:<token>}
+→ 200 {"code":200,"data":{"points":500,"rewardName":"积分","rewardType":"point"}}
+```
+
+兜底：按 axios 拦截器的规则用 fetch 带 `X-CSRF-Token` / `RYS` 头。提交成功后刷新页面，
+让 `run()` 原有的「已完成」状态核验通过。
+
+**12-02 验证：两个账号均签到成功**（`code:200, points:500`，卡片「已完成」，退出码 0）：
+账号 1 用临时探针验证，账号 2 用打过补丁的 `rainyun.py` 端到端跑通。
+
+**补充事实（前端源码 module 44464 / DailyCheckIn）：**
+- `/user/reward/tasks` 里每日签到的 `Status`：`1` = 今天可签，`2` = 已完成；
+- 签到提交走 Cap.js：`_()` 在 `required:true` 时**不会先发请求**，而是先等 widget 出 token，
+  再带 `cap_token` 提交——所以 widget 不渲染 = 请求永远不发出；
+- Cap site key：`d70bd4ba88`（`VUE_APP_CAP_SITE_KEY || "d70bd4ba88"`）。
+
+**另：运行日志缺失。** `雨云签到.bat` 不重定向 stdout，`captcha_debug/` 只在少数失败分支才写文件，
+所以今早失败时磁盘上查不到任何结果。建议给 bat 增加输出重定向到 `logs/`（按日期归档）。
+
+---
+
+## 13. 2026-12-04 复盘：CI 一直在跑旧代码（第 12 节修复未提交）
+
+**GitHub Actions 今天 08:13（run #353）再次失败**：账号 1 走到「点奖励 → 正在签到」后，
+既无验证码 iframe 也无 `<cap-widget>`，按无感放行等 16s，卡片仍「去签到」→ 状态校验失败；
+账号 2 因 `needs` 被跳过。
+
+**根因不是新问题，而是第 12 节的修复从未提交/推送**：远端 HEAD 仍是 12-01 的 `532596b`，
+不含 `solve_cap_and_submit`。日志里 `/user`、`/user/vip/list` 的 403 与 `/fea` 的
+`SyntaxError` 仍是干扰项，与失败无关。
+
+**12-04 本机验证（提交本修复后）**：两个账号都走「自建 Cap 组件」路径成功
+（`code:200, points:500`，卡片「已完成」，退出码 0）。
+
+**另：** 12-04 开机自启没有留下任何运行痕迹（无 `rainyun-*` 临时目录、无日志），
+无法判断是否执行过。已给 `雨云签到.bat` 增加 `logs\` 按日期归档的输出重定向（bat 不入库）。
+
+---
+
 ## 6. 运行与验证
 
 ```bash
