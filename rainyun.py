@@ -100,6 +100,9 @@ SIGN_DIALOG_XPATH = "//*[@role='dialog' or contains(@class, 'el-dialog') or cont
 SIGN_DIALOG_ACTION_XPATH = ".//*[self::a or self::button or self::span][normalize-space(.)='去签到' or normalize-space(.)='立即签到' or normalize-space(.)='开始签到' or normalize-space(.)='签到'][not(.//*[self::a or self::button or self::span][normalize-space(.)='去签到' or normalize-space(.)='立即签到' or normalize-space(.)='开始签到' or normalize-space(.)='签到'])]"
 # 只在“每日签到”模块范围内匹配这些完成态文案，绝不扫描整个 page_source
 DAILY_SIGN_DONE_PATTERNS = ("已完成", "已领取", "已签到", "明日再来")
+# 2026-12-10 站点改版：签到前必须同时绑定手机号与微信。未绑定时卡片徽标为「需绑定」，
+# 弹窗内提示「签到前请先绑定手机号/微信/手机号和微信」，奖励按钮 disabled、任务 Status≠1。
+DAILY_SIGN_BIND_REQUIRED_PATTERNS = ("需绑定", "签到前请先绑定", "签到前需完成绑定")
 
 
 def build_app_url(path: str) -> str:
@@ -901,6 +904,39 @@ def wait_daily_sign_done_pattern(driver: WebDriver, timeout: int = 12) -> str | 
         return None
 
 
+def detect_daily_sign_bind_required(driver: WebDriver) -> str | None:
+    """检测新版前端的「签到前需完成绑定」门槛（2026-12-10 站点改版）。
+
+    前端源码 DailyCheckIn 组件的计算属性：
+        bindTip = !Phone && !WechatOpenID ? "签到前请先绑定手机号和微信"
+                : !Phone                  ? "签到前请先绑定手机号"
+                : !WechatOpenID           ? "签到前请先绑定微信" : ""
+    有 bindTip 时卡片徽标显示「需绑定」、弹窗标题变「签到前需完成绑定」，且服务端返回的
+    任务 Status≠1 → 奖励按钮 disabled：点不动、不会发起 cap challenge、Cap 组件库也不会加载。
+    这是账户资质门槛（短信/微信绑定），脚本无法代办，必须在站点账号设置里人工绑定。
+
+    返回具体提示文案；未检测到绑定要求时返回 None。
+    """
+    header_text = get_daily_sign_header_text(driver)
+    matched = any(p in header_text for p in DAILY_SIGN_BIND_REQUIRED_PATTERNS)
+    # 弹窗已打开时，具体提示只在面板文本里；弹窗未打开时先看卡片徽标「需绑定」。
+    panels = driver.find_elements(By.XPATH, XPATH_CONFIG["DAILY_SIGN_MODAL"]) if matched else []
+    for panel in panels:
+        try:
+            panel_text = re.sub(r"\s+", " ", (panel.get_attribute("innerText") or ""))
+            m = re.search(r"签到前请先绑定[^ ]*", panel_text)
+            if m:
+                return m.group(0)
+        except Exception:
+            continue
+    if matched:
+        # 没拿到具体文案时回退到通用描述
+        if "手机号和微信" in header_text:
+            return "签到前请先绑定手机号和微信"
+        return "需绑定手机号/微信"
+    return None
+
+
 def wait_daily_sign_section_ready(ctx: RuntimeContext, timeout: int) -> bool:
     """等待“每日签到”卡片渲染就绪"""
     wait_sec = max(25, timeout)
@@ -1141,6 +1177,20 @@ def click_daily_sign_reward_button(driver: WebDriver, timeout: int = 10) -> bool
             pass
         return False
     reward_text = re.sub(r"\s+", " ", (reward_btn.get_attribute("innerText") or reward_btn.text or "").strip())
+    # 2026-12-10 起：账户未完成手机号/微信绑定时，任务 Status≠1，奖励按钮原生 disabled。
+    # 对 disabled 按钮执行 ActionChains/JS click 都是空操作，只会白等验证码并最终误报
+    # 「cap-widget not defined」。这里直接判不可领，把真实原因留给调用方日志。
+    # 注意：按钮点下后的处理中态也会 enabled=False，所以只在点击前检查。
+    try:
+        if not reward_btn.is_enabled():
+            log_sign_modal_diagnostic(driver, "奖励按钮不可点击")
+            logger.error(
+                "奖励按钮处于 disabled，任务当前不可领取（常见原因：站点要求先绑定手机号/微信，"
+                "或今日已领取）。不再强行点击。"
+            )
+            return False
+    except Exception:
+        pass
     # 关键修复：必须用「真实可信用户手势」（isTrusted=true）点击奖励按钮。
     # 旧代码用 execute_script("arguments[0].click()") 是 JS 合成点击（isTrusted=false），
     # 腾讯防水墙（人机验证）会判定为非真实用户，直接判「人机验证失败」，导致签到请求被
@@ -1505,6 +1555,18 @@ def run():
 
         header_text = get_daily_sign_header_text(ctx.driver)
         logger.info(f"每日签到模块当前文案: [{header_text}]")
+
+        # 站点资质门槛（2026-12-10 改版）：签到前必须绑定手机号与微信。
+        # 未绑定时奖励按钮是 disabled，硬点不会有任何效果，后续会误报「cap-widget not defined」。
+        # 这里提前识别并给出可执行的提示，而不是走完整个交互再抛一个看不懂的错误。
+        bind_tip = detect_daily_sign_bind_required(ctx.driver)
+        if bind_tip:
+            raise Exception(
+                f"每日签到被站点要求先完成账号绑定（提示：{bind_tip}）。"
+                "这是雨云 2026-12 新增的账户资质门槛（短信/微信验证），自动化无法代办；"
+                "请到 https://app.rainyun.com/account/settings/email-phone 绑定手机号"
+                "（以及微信）后再运行。"
+            )
 
         # 0. 拟人预热：刚登录完立即点击签到是典型机器人特征，容易被风控直接拒掉
         #    （表现为点奖励按钮后长时间不弹验证码 iframe、且 /user 返回 403）。

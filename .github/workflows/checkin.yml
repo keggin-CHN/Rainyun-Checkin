@@ -68,6 +68,8 @@ jobs:
   checkin-account2:
     runs-on: ubuntu-latest
     needs: checkin-account1
+    # 两个账号相互独立：账号 1 失败（如未绑定手机号）不应连带跳过账号 2
+    if: ${{ always() }}
     steps:
     - name: 检出代码
       uses: actions/checkout@v4

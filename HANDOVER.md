@@ -385,6 +385,46 @@ POST /user/reward/tasks {task_name:"每日签到", reward:"point", cap_token:<to
 
 ---
 
+## 14. 2026-12-10 站点改版：签到前必须绑定手机号（+微信）
+
+**现象（run 48557661336 / 48558768351，账号 1）**：
+- 登录、进页面都正常，但卡片文案变成 `[每日签到 需绑定 积分或抽奖券]`；
+- 点开弹窗后提示 `签到前需完成绑定 / 签到前请先绑定手机号`，两个奖励按钮
+  `enabled=False, opacity:0.65`，点了没任何反应；
+- 因此不会发起 cap challenge、Cap 组件库也不会加载，自建 widget 兜底报
+  `{'error': 'cap-widget not defined'}`，退出码 1。
+
+**根因（前端源码已确认，不是脚本 bug）**：12-10 雨云前端换版（chunk 7694 `DailyCheckIn`），
+新增绑定门槛：
+
+```js
+bindTip = !Phone && !WechatOpenID ? "签到前请先绑定手机号和微信"
+         : !Phone                 ? "签到前请先绑定手机号"
+         : !WechatOpenID          ? "签到前请先绑定微信" : ""
+```
+
+有 bindTip 时卡片徽标显示「需绑定」、任务 Status≠1、奖励按钮原生 `disabled`。
+日志中的提示是「绑定手机号」而非「绑定手机号和微信」，说明账号 1 **已绑微信、缺手机号**。
+这是账户资质门槛（短信验证码只能人工完成），脚本无法代办。
+
+**对照 12-09 成功日志**：卡片是 `[每日签到 去签到 …]`、弹窗 `选择今日奖励`、按钮
+`enabled=True`，之后自建 Cap 组件提交 `code:200, points:500`。即绑定门槛是 12-10 新上线的。
+
+**本轮代码改动（失败不再误报，且不连坐账号 2）：**
+1. 新增 `detect_daily_sign_bind_required()`：点签到前先识别「需绑定 / 签到前请先绑定…」，
+   直接抛出可执行的错误提示（含绑定页面 URL），不再走完整交互后误报 cap-widget 错误；
+2. `click_daily_sign_reward_button()`：点击前检查 `is_enabled()`，disabled 不再硬点；
+3. `checkin.yml` 的 `checkin-account2` 增加 `if: ${{ always() }}`——账号 1 因未绑定失败时，
+   账号 2 仍会独立执行（此前被 `needs` 连带跳过）。
+
+**需要人工做的事：** 到 <https://app.rainyun.com/account/settings/email-phone> 给账号 1
+绑定手机号（若账号 2 也是「需绑定」，同理）；绑好后脚本无需改动即可恢复签到。
+
+**教训：** 卡片文案是判断「能不能签到」最可靠的信号之一。`已签到/需绑定/去签到` 三种态
+是并列的，遇到新文案先查前端源码的 computed 逻辑，比盯着验证码层排查快得多。
+
+---
+
 ## 6. 运行与验证
 
 ```bash
