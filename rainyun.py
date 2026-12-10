@@ -924,7 +924,7 @@ def detect_daily_sign_bind_required(driver: WebDriver) -> str | None:
     for panel in panels:
         try:
             panel_text = re.sub(r"\s+", " ", (panel.get_attribute("innerText") or ""))
-            m = re.search(r"签到前请先绑定[^ ]*", panel_text)
+            m = re.search(r"签到前请先绑定(?:手机号和微信|手机号|微信)", panel_text)
             if m:
                 return m.group(0)
         except Exception:
