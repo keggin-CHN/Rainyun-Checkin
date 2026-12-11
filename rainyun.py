@@ -363,6 +363,32 @@ _CAP_INSTR_HOOK_JS = r"""
       }
       if (d.type !== 'cap:instr') return;
       var rec = {blocked: !!d.blocked, blockReason: d.blockReason || null, early: !!d.early};
+      if (d.blocked && ev.source) {
+        // blockChecks 在 iframe 内部就拦截时没有 result；这里按语义复刻几条关键检查
+        // （服务端用随机 hash 混淆了字符串，但判断逻辑是固定的），定位具体触发项。
+        var diag = {}, w = ev.source;
+        try {
+          diag.suffixProps = Object.getOwnPropertyNames(w).filter(function(n){
+            var u = n.lastIndexOf('_');
+            if (u > 3 && u < n.length - 1) {
+              var s = n.slice(u + 1);
+              return s === 'Array' || s === 'Promise' || s === 'Symbol';
+            }
+            return false;
+          }).slice(0, 8);
+        } catch(e){}
+        try { diag.cdc = Object.getOwnPropertyNames(w).filter(function(n){return n.indexOf('cdc_') === 0;}).slice(0, 8); } catch(e){}
+        try { diag.ua = String(w.navigator.userAgent).slice(0, 120); } catch(e){}
+        try { diag.productSub = w.navigator.productSub; } catch(e){}
+        try {
+          diag.mimeOk = w.navigator.mimeTypes
+            ? Object.getPrototypeOf(w.navigator.mimeTypes) === w.MimeTypeArray.prototype
+            : null;
+        } catch(e){}
+        try { diag.evalNative = /\[native code\]/.test(w.Function.prototype.toString.call(w.eval)); } catch(e){}
+        try { diag.hasFocus = w.document.hasFocus(); diag.outer = [w.outerWidth, w.outerHeight]; } catch(e){}
+        rec.diag = diag;
+      }
       var r = d.result;
       if (r && typeof r === 'object') {
         rec.i = r.i; rec.state = r.state;
@@ -1447,6 +1473,11 @@ def _dump_cap_instr(driver: WebDriver) -> None:
         logger.info(
             f"[cap-instr] blocked={m.get('blocked')} reason={m.get('blockReason')} "
             f"early={m.get('early')} d_len={m.get('d_len')}")
+        if m.get("diag"):
+            try:
+                logger.info(f"[cap-instr] diag={json.dumps(m['diag'], ensure_ascii=False)[:600]}")
+            except Exception:
+                pass
 
 
 def solve_cap_and_submit(driver: WebDriver, task_name: str = "每日签到",
