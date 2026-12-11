@@ -257,7 +257,8 @@ def init_selenium(debug: bool, linux: bool) -> WebDriver:
             "return {wd: navigator.webdriver, chrome: !!window.chrome,"
             " langs: navigator.languages, dpr: window.devicePixelRatio,"
             " screen: [screen.width, screen.height],"
-            " outer: [outerWidth, outerHeight], inner: [innerWidth, innerHeight]};")
+            " outer: [outerWidth, outerHeight], inner: [innerWidth, innerHeight],"
+            " cdc: Object.getOwnPropertyNames(window).filter(function(n){return n.indexOf('cdc_')===0;}).slice(0,8)};")
         logger.info(f"浏览器指纹: {fp}")
     except Exception as e:
         logger.debug(f"读取浏览器指纹失败（忽略）: {e}")
@@ -358,9 +359,33 @@ _CAP_INSTR_HOOK_JS = r"""
         rec.d_len = typeof s === 'string' ? s.length : 0;
         rec.d = typeof s === 'string' ? s.slice(0, 200000) : null;
       }
+      try {
+        var props = Object.getOwnPropertyNames(ev.source || {});
+        rec.frame_cdc = props.filter(function(n){ return n.indexOf('cdc_') === 0; }).slice(0, 8);
+      } catch(e){}
       window.__capInstrMsgs.push(rec);
     } catch(e){}
   }, true);
+})();
+"""
+
+# Cap.js 的 blockChecks 会扫描 window 属性名，凡是 `*_Array/_Promise/_Symbol` 结尾就判
+# 自动化——而 ChromeDriver 在每个 document（含 iframe）注入 `cdc_..._Array` 等全局。
+# 这段脚本只对 Cap 的 instrumentation iframe（srcdoc 里含 cap:instr/cap:ready）清掉这些
+# 全局，避免影响顶层页面里 ChromeDriver 自身的序列化 atom。
+_CDC_STRIP_CAP_FRAME_JS = r"""
+(function(){
+  try {
+    var fe = window.frameElement;
+    if (!fe) return;
+    var sd = '';
+    try { sd = fe.getAttribute('srcdoc') || ''; } catch(e){}
+    if (sd.indexOf('cap:instr') < 0 && sd.indexOf('cap:ready') < 0) return;
+    var names = Object.getOwnPropertyNames(window);
+    for (var i = 0; i < names.length; i++) {
+      if (names[i].indexOf('cdc_') === 0) { try { delete window[names[i]]; } catch(e){} }
+    }
+  } catch(e){}
 })();
 """
 
@@ -1597,6 +1622,10 @@ def run():
         try:
             driver.execute_cdp_cmd(
                 "Page.addScriptToEvaluateOnNewDocument", {"source": _CAP_INSTR_HOOK_JS})
+            # 关键：清掉 Cap instrument iframe 里 ChromeDriver 注入的 cdc_ 全局，
+            # 否则 blockChecks 的 `*_Array/_Promise/_Symbol` 后缀扫描会直接判自动化。
+            driver.execute_cdp_cmd(
+                "Page.addScriptToEvaluateOnNewDocument", {"source": _CDC_STRIP_CAP_FRAME_JS})
         except Exception as e:
             logger.debug(f"[cap-instr] 注入失败（忽略）: {e}")
         
