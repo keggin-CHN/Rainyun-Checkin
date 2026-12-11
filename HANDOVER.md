@@ -431,6 +431,46 @@ bindTip = !Phone && !WechatOpenID ? "签到前请先绑定手机号和微信"
 
 ---
 
+## 15. 2026-12-11 Cap.js 启用 instrumentation 风控：`instr_blocked (automated_browser)`
+
+**背景：** 账号 1 绑定手机号后，卡片恢复「去签到」，点奖励按钮也正常进入「正在签到」，
+但自建 Cap 组件这次拿到的是新错误：
+
+```
+自建 Cap 组件报错: widget-error: {"isCap":true,"code":"instr_blocked",
+  "message":"Instrumentation blocked (automated_browser)"}
+```
+
+**机制（Cap.js v0.0.8，源码 `tiagozip/cap` 的 `core/src/detect.js` / `instrumentation.js`）：**
+- `POST https://cap.rainyun.cn/<sitekey>/challenge` 的响应里现在带一段 `instrumentation` 脚本（deflate-raw + base64）；
+- 组件把脚本塞进一个隐藏的 sandbox iframe（`srcdoc`）执行，采集浏览器指纹后回传；
+- **服务端**跑 `detectAutomation()`，若任何 gating 检查失败且站点开启了
+  `blockAutomatedBrowsers`，redeem 阶段直接返回 `instr_blocked`，错误文案只给
+  `automated_browser`（不给具体是哪一项）。
+
+**gating 检查（失败即拦截）包括：** `webdriver_true`、`webdriver_stripped`、
+`headless_token`、`geometry_quantized`、`geometry_unmeasured`、`window_exceeds_screen`、
+`viewport_override`、`stealth_patches`、`chrome_object_missing`、`worker_mismatch`、
+`devtools_globals`、`html_automation_attr` 等（其余如 `software_renderer`、`native_tamper`
+只是 risk flag，不拦截）。
+
+**本项目的触发点：** ChromeDriver 默认令 `navigator.webdriver === true` → `webdriver_true` 失败。
+12-09 能过，是因为站点当时还没开 `blockAutomatedBrowsers` / 还是旧版 Cap。
+
+**修复：** Chrome/Edge 启动参数统一加 `--disable-blink-features=AutomationControlled`
+（让 `navigator.webdriver` 为 **false**，属性仍存在——注意不能设成 `undefined`，否则会触发
+另一个 gating 检查 `webdriver_stripped`）。另外首启后打印一行「浏览器指纹」日志
+（webdriver / screen / outer / inner / dpr），下次若再被拦可直接对照 gating 条件。
+
+**待验证：** 推送后触发一次 Checkin，确认账号 1 `show-success` → 提交 200。
+账号 2 仍缺手机号绑定，需人工处理。
+
+**教训：** 这类「无感验证码突然开始拦人」的改动通常发生在验证码服务升级，先看
+`@cap.js` 源码里的检测项，比盲试 stealth 补丁有效得多；而且伪造 `webdriver=undefined`
+恰好会踩中 `webdriver_stripped`，用原生启动开关才是正解。
+
+---
+
 ## 6. 运行与验证
 
 ```bash

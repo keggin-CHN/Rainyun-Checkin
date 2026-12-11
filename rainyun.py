@@ -204,6 +204,11 @@ def init_selenium(debug: bool, linux: bool) -> WebDriver:
     # headful 真实渲染下用浏览器自己的 UA 最稳。
     ops.add_experimental_option("excludeSwitches", ["enable-automation"])
     ops.add_experimental_option("useAutomationExtension", False)
+    # 2026-12-11：雨云 Cap.js 升级后启用 instrumentation 风控，detectAutomation 的
+    # `webdriver_true` 是 gating 检查——ChromeDriver 默认令 navigator.webdriver=true，
+    # 会让 challenge 直接返回 instr_blocked（automated_browser）。这个开关让浏览器
+    # 根本不设置该标志（属性仍存在且为 false，避免触发 webdriver_stripped 检查）。
+    ops.add_argument("--disable-blink-features=AutomationControlled")
     if debug:
         ops.add_experimental_option("detach", True)
     if linux:
@@ -232,6 +237,7 @@ def init_selenium(debug: bool, linux: bool) -> WebDriver:
         edge_ops = EdgeOptions()
         edge_ops.add_argument("--no-sandbox")
         edge_ops.add_argument("--window-size=1920,1080")
+        edge_ops.add_argument("--disable-blink-features=AutomationControlled")
         edge_ops.add_experimental_option("excludeSwitches", ["enable-automation"])
         edge_ops.add_experimental_option("useAutomationExtension", False)
         # 诊断模式：启用性能日志（含 Web Worker 网络请求）
@@ -244,6 +250,17 @@ def init_selenium(debug: bool, linux: bool) -> WebDriver:
             driver = webdriver.Chrome(options=ops)
     driver.set_window_size(1920, 1080)
     logger.info(f"浏览器窗口尺寸: {driver.get_window_size()}")
+    # 指纹诊断：Cap.js instrumentation 的 gating 项（webdriver / 屏幕、视口尺寸）若有异常，
+    # 下一次失败时能直接从日志定位，不用再猜。
+    try:
+        fp = driver.execute_script(
+            "return {wd: navigator.webdriver, chrome: !!window.chrome,"
+            " langs: navigator.languages, dpr: window.devicePixelRatio,"
+            " screen: [screen.width, screen.height],"
+            " outer: [outerWidth, outerHeight], inner: [innerWidth, innerHeight]};")
+        logger.info(f"浏览器指纹: {fp}")
+    except Exception as e:
+        logger.debug(f"读取浏览器指纹失败（忽略）: {e}")
     # 采集浏览器 console 错误，便于定位前端交互问题
     try:
         from selenium.webdriver.common.log import LogEntry  # noqa: F401
@@ -255,7 +272,7 @@ def init_selenium(debug: bool, linux: bool) -> WebDriver:
 # 反检测兜底脚本：即使 stealth.min.js 缺失也能隐藏最关键的 webdriver 指纹
 _STEALTH_FALLBACK = r"""
 (function () {
-    try { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }); } catch (e) {}
+    try { Object.defineProperty(navigator, 'webdriver', { get: () => false }); } catch (e) {}
     try { if (!window.chrome) { window.chrome = { runtime: {}, loadTimes: function(){}, csi: function(){}, app: {} }; } } catch (e) {}
     try {
         Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN', 'zh', 'en'] });
