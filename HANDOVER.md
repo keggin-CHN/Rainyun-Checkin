@@ -490,6 +490,49 @@ window.cdc_adoQpoasnfa76pfcZLmcfl_Array / _Promise / _Symbol / _Object / _Proxy 
 **教训：** `navigator.webdriver` 只是第一层；ChromeDriver 的 `cdc_*` DOM 全局是更隐蔽的
 指纹，而且 Cap 的检查在 iframe 里跑，必须精确到 frame 级清理才不会误伤驱动本身。
 
+### 15.2 第三轮：Cap behavior 评分 + Xvfb 页面「隐藏」问题（已跑通）
+
+清掉 `cdc_*` 后，instrumentation 能正常采集数据了，离线复算 `detectAutomation` 也 **pass**；
+但 `/redeem` 仍被拒：`invalid_solution: Blocked by interaction checks`。
+
+抓到的 behavior trace 说明了原因：
+- `hid: 1` —— 点击时 `document.visibilityState === "hidden"`；
+- `vis: -1` —— IntersectionObserver 从未回调过 `.captcha-trigger`；
+- `env[5] = outerHeight - innerHeight = -992` —— `outerHeight` 为 0，窗口被判为隐藏/最小化。
+
+对应两个 strong flag：`bh_hidden_activation`(0.85) + `bh_activation_unseen`(0.7)，
+score≈0.98 → verdict `automated` → 服务端拒绝。
+
+**修复（本轮）：**
+1. Chrome/Edge 启动参数加
+   `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding
+   --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion`；
+2. 进赚取积分页、点奖励前调用 `ensure_page_active()`（`Page.bringToFront` +
+   `Emulation.setFocusEmulationEnabled`）并打印 `[visibility:...]`——日志确认
+   `vis: visible, outer: [1919,1079]`；
+3. Cap 组件点击改成 `_cap_widget_press()`：先 `_wait_frames()` 等 IO 记录 `vis`，
+   再分 3 段移动（采样 <6，避开轨迹判定）、偏离中心 8px（避开 `bh_center_hit`）、
+   按住 120ms（避开 `bh_instant_press`），并保持在 30px 内有移动点（避开 `bh_warp_click`）。
+
+**2026-12-11 14:16 验证（run 48800246205，HEAD `50032d8`）账号 1 成功：**
+
+```
+[visibility:点击奖励前] {'vis': 'visible', 'outer': [1919, 1079], 'focus': True}
+已点击 Cap 验证组件「点击验证」（state=initial）
+已点击 Cap 验证组件「点击验证」（state=verifying）
+Cap 验证组件已完成（state=done）
+当前剩余积分: 52568 (本次获得 +500 积分)
+每日签到完成确认（模块状态：已完成） → 退出码 0
+```
+
+这次站点自己的 Cap 弹窗也正常渲染并走通了（说明可见性修复是决定性的）。
+
+**遗留：**
+- 账号 2 仍缺手机号绑定（`需绑定`），需人工到账号设置绑定；
+- `_cap_widget_press()` 的拟人参数尚未在「未签到」的自然日复测（12-11 账号 1 已签），
+  下次定时任务留意 trace/结果；若仍偶发被拦，可从 `captcha_debug/cap_instr_msgs.json`
+  的 `bh` 字段复算 `analyzeBehavior` 看具体 flag。
+
 ---
 
 ## 6. 运行与验证

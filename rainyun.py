@@ -1397,6 +1397,44 @@ def _cap_widget_state(driver: WebDriver):
         return "unknown"
 
 
+def _wait_frames(driver: WebDriver, frames: int = 3, timeout_ms: int = 1500) -> None:
+    """等浏览器真正产出一两帧。
+
+    Cap 的 behavior 采集用 IntersectionObserver 记录 `.captcha-trigger` 首次可见时间
+    （trace.vis）。如果点击早于该回调，会触发 strong flag `bh_too_fast`。等几帧再点，
+    可让 IO 先把 vis 记下来。
+    """
+    try:
+        driver.set_script_timeout(timeout_ms / 1000)
+        driver.execute_async_script(
+            "var done=arguments[0],n=0;"
+            "(function f(){ if(++n>=%d) return done(1); requestAnimationFrame(f); })();" % frames)
+    except Exception:
+        time.sleep(0.15)
+
+
+def _cap_widget_press(driver: WebDriver, selector: str = "cap-widget") -> None:
+    """对 <cap-widget> 做一次更接近真人的按压。
+
+    规避 Cap behavior 的几个非强信号（叠加多了也会到阈值）：
+    - 分 3 段移动进目标（≥1 个 move 落在 30px 内，避免 bh_warp_click）；
+    - 移动采样 < 6 个，跳过直线/多项式轨迹判定；
+    - 落点偏离中心 8px（避免 bh_center_hit）；
+    - 按住 120ms（press dwell > 8ms，避免 bh_instant_press）。
+    """
+    w = driver.find_element(By.CSS_SELECTOR, selector)
+    try:
+        (ActionChains(driver)
+            .move_to_element_with_offset(w, -40, -20).pause(0.18)
+            .move_by_offset(30, 17).pause(0.16)
+            .move_by_offset(18, 6).pause(0.10)
+            .click_and_hold().pause(0.12).release()
+            .perform())
+    except Exception as e:
+        logger.debug(f"拟人按压失败（退回元素点击）: {type(e).__name__}: {e}")
+        ActionChains(driver).move_to_element(w).click_and_hold().pause(0.12).release().perform()
+
+
 def trigger_cap_widget(driver: WebDriver, timeout: int = 30) -> bool:
     """触发新版签到验证码 Cap.js 的 <cap-widget>（初始态文案「点击验证」）。
 
@@ -1426,8 +1464,11 @@ def trigger_cap_widget(driver: WebDriver, timeout: int = 30) -> bool:
         # 每 2.5s 最多点一次（避免重复点击打断解题）
         if now - last_click >= 2.5:
             try:
-                w = driver.find_element(By.CSS_SELECTOR, "cap-widget")
-                ActionChains(driver).move_to_element(w).pause(0.25).click().perform()
+                if last_click == 0.0:
+                    # 首次点击前先让 IO 记录 vis，避免 bh_too_fast
+                    _wait_frames(driver)
+                    time.sleep(0.35)
+                _cap_widget_press(driver)
                 last_click = now
                 logger.info(f"已点击 Cap 验证组件「点击验证」（state={state}）")
             except Exception as e:
@@ -1607,8 +1648,10 @@ def solve_cap_and_submit(driver: WebDriver, task_name: str = "每日签到",
         # 每 3s 最多点一次，避免重复点击打断解题
         if state not in ("solved", "success", "done") and now - last_click >= 3:
             try:
-                w = driver.find_element(By.CSS_SELECTOR, "#ry-cap-widget")
-                ActionChains(driver).move_to_element(w).pause(0.25).click().perform()
+                if last_click == 0.0:
+                    _wait_frames(driver)
+                    time.sleep(0.35)
+                _cap_widget_press(driver, "#ry-cap-widget")
                 last_click = now
                 logger.info(f"已点击自建 Cap 组件（state={state}）")
             except Exception as e:
