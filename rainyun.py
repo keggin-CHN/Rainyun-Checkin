@@ -338,6 +338,33 @@ _API_HOOK_JS = r"""
 """
 
 
+# 诊断用：捕获 Cap.js instrumentation 的回传数据（cap:instr）。
+# 2026-12-11 起 cap 服务端用 detectAutomation 判定 automated_browser，但错误里不带
+# blockedBy；这里把 result.d（规范化 JSON 的探针数据）留下来，离线复算即可知道是哪一项 gating 失败。
+_CAP_INSTR_HOOK_JS = r"""
+(function(){
+  if (window.__capInstrHooked) return;
+  window.__capInstrHooked = true;
+  window.__capInstrMsgs = [];
+  window.addEventListener('message', function(ev){
+    try {
+      var d = ev.data;
+      if (!d || typeof d !== 'object' || d.type !== 'cap:instr') return;
+      var rec = {blocked: !!d.blocked, blockReason: d.blockReason || null, early: !!d.early};
+      var r = d.result;
+      if (r && typeof r === 'object') {
+        rec.i = r.i; rec.state = r.state;
+        var s = r.d;
+        rec.d_len = typeof s === 'string' ? s.length : 0;
+        rec.d = typeof s === 'string' ? s.slice(0, 200000) : null;
+      }
+      window.__capInstrMsgs.push(rec);
+    } catch(e){}
+  }, true);
+})();
+"""
+
+
 def dump_api_log(driver: WebDriver) -> None:
     """RAINYUN_API_HOOK=1 时，把页面记录的所有 API 调用打到日志并落盘。"""
     try:
@@ -1362,6 +1389,30 @@ def _cap_state_of(driver: WebDriver, selector: str):
         return "unknown"
 
 
+def _dump_cap_instr(driver: WebDriver) -> None:
+    """把捕获到的 Cap instrumentation 消息落到 captcha_debug/，供离线复算 blockedBy。"""
+    try:
+        msgs = driver.execute_script("return window.__capInstrMsgs || []")
+    except Exception as e:
+        logger.debug(f"[cap-instr] 读取失败: {e}")
+        return
+    if not msgs:
+        logger.warning("[cap-instr] 未捕获 instrumentation 消息")
+        return
+    try:
+        os.makedirs("captcha_debug", exist_ok=True)
+        path = os.path.join("captcha_debug", "cap_instr_msgs.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(msgs, fh, ensure_ascii=False, indent=2)
+        logger.info(f"[cap-instr] 已保存 {len(msgs)} 条消息到 {path}")
+    except Exception as e:
+        logger.warning(f"[cap-instr] 保存失败: {e}")
+    for m in msgs[-3:]:
+        logger.info(
+            f"[cap-instr] blocked={m.get('blocked')} reason={m.get('blockReason')} "
+            f"early={m.get('early')} d_len={m.get('d_len')}")
+
+
 def solve_cap_and_submit(driver: WebDriver, task_name: str = "每日签到",
                          reward: str = "point", timeout: int = 40):
     """绕过站点「人机验证」弹窗：自建 Cap widget 解题，再用页面自己的 axios 提交任务。
@@ -1393,6 +1444,7 @@ def solve_cap_and_submit(driver: WebDriver, task_name: str = "每日签到",
         err = driver.execute_script("return window.__ryCapErr || '';")
         if err:
             logger.warning(f"自建 Cap 组件报错: {err}")
+            _dump_cap_instr(driver)
             return False, {"error": err}
         if token:
             break
@@ -1411,6 +1463,7 @@ def solve_cap_and_submit(driver: WebDriver, task_name: str = "每日签到",
 
     if not token:
         logger.error(f"自建 Cap 组件 {timeout}s 内未取得 token")
+        _dump_cap_instr(driver)
         return False, {"error": "token timeout"}
 
     logger.info(f"已取得 Cap token（len={len(token)}），提交签到任务")
@@ -1539,6 +1592,13 @@ def run():
                 logger.info("[api-hook] 已注入 API 抓包脚本")
             except Exception as e:
                 logger.warning(f"[api-hook] 注入失败: {e}")
+
+        # Cap instrumentation 探针数据：总是注入，失败时落到 captcha_debug/ 以便离线复算。
+        try:
+            driver.execute_cdp_cmd(
+                "Page.addScriptToEvaluateOnNewDocument", {"source": _CAP_INSTR_HOOK_JS})
+        except Exception as e:
+            logger.debug(f"[cap-instr] 注入失败（忽略）: {e}")
         
         wait = WebDriverWait(driver, timeout)
         temp_dir = tempfile.mkdtemp(prefix="rainyun-")
