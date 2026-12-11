@@ -465,9 +465,30 @@ bindTip = !Phone && !WechatOpenID ? "签到前请先绑定手机号和微信"
 **待验证：** 推送后触发一次 Checkin，确认账号 1 `show-success` → 提交 200。
 账号 2 仍缺手机号绑定，需人工处理。
 
-**教训：** 这类「无感验证码突然开始拦人」的改动通常发生在验证码服务升级，先看
-`@cap.js` 源码里的检测项，比盲试 stealth 补丁有效得多；而且伪造 `webdriver=undefined`
-恰好会踩中 `webdriver_stripped`，用原生启动开关才是正解。
+### 15.1 第二轮：`webdriver=false` 后仍被拦，真正触发点是 ChromeDriver 的 `cdc_` 全局
+
+`--disable-blink-features=AutomationControlled` 生效（日志指纹 `wd: False`）后**仍然**
+`instr_blocked`。加了 `cap:instr` 抓包（`captcha_debug/cap_instr_msgs.json`）发现回传的是
+`blocked=True` 且 **没有探针数据**——说明拦在 instrumentation 脚本自己的 `blockChecks`
+（iframe 内部），还没走到服务端 `detectAutomation`。
+
+`blockChecks` 里有一条：扫描 `Object.getOwnPropertyNames(window)`，凡属性名最后一个 `_`
+之后的后缀等于 `Array`/`Promise`/`Symbol` 就判自动化。而 ChromeDriver 会向**每个 document**
+（含 Cap 的 srcdoc iframe）注入：
+
+```
+window.cdc_adoQpoasnfa76pfcZLmcfl_Array / _Promise / _Symbol / _Object / _Proxy / ...
+```
+
+（已在 runner 同版本 chromedriver 158 二进制里 `grep` 到这些字符串确认。）
+
+**修复：** 新增 `_CDC_STRIP_CAP_FRAME_JS`，通过 `Page.addScriptToEvaluateOnNewDocument`
+注入到所有新 document，但**只在 Cap 的 instrumentation iframe 内生效**（通过
+`window.frameElement.srcdoc` 是否含 `cap:instr`/`cap:ready` 识别），删除 `cdc_*` 全局。
+顶层页面保留这些全局，避免破坏 ChromeDriver 自己 executeScript 的序列化 atom。
+
+**教训：** `navigator.webdriver` 只是第一层；ChromeDriver 的 `cdc_*` DOM 全局是更隐蔽的
+指纹，而且 Cap 的检查在 iframe 里跑，必须精确到 frame 级清理才不会误伤驱动本身。
 
 ---
 

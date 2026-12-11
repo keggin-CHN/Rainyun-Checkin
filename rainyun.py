@@ -350,7 +350,18 @@ _CAP_INSTR_HOOK_JS = r"""
   window.addEventListener('message', function(ev){
     try {
       var d = ev.data;
-      if (!d || typeof d !== 'object' || d.type !== 'cap:instr') return;
+      if (!d || typeof d !== 'object') return;
+      // cap:ready 在 blockChecks（window.onload）之前发出；这里再兜底清一次 cdc_，
+      // 以防 ChromeDriver 的注入发生在新文档脚本之后。
+      if (d.type === 'cap:ready' && ev.source) {
+        try {
+          var ps = Object.getOwnPropertyNames(ev.source);
+          for (var k = 0; k < ps.length; k++) {
+            if (ps[k].indexOf('cdc_') === 0) { try { delete ev.source[ps[k]]; } catch(e){} }
+          }
+        } catch(e){}
+      }
+      if (d.type !== 'cap:instr') return;
       var rec = {blocked: !!d.blocked, blockReason: d.blockReason || null, early: !!d.early};
       var r = d.result;
       if (r && typeof r === 'object') {
