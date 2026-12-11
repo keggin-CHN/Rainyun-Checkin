@@ -1419,6 +1419,9 @@ def trigger_cap_widget(driver: WebDriver, timeout: int = 30) -> bool:
         if state in ("solved", "success", "done"):
             logger.info(f"Cap 验证组件已完成（state={state}）")
             return True
+        if state in ("error", "invalid", "failed"):
+            logger.warning(f"Cap 验证组件进入错误态（state={state}）")
+            break
         now = time.time()
         # 每 2.5s 最多点一次（避免重复点击打断解题）
         if now - last_click >= 2.5:
@@ -1430,6 +1433,16 @@ def trigger_cap_widget(driver: WebDriver, timeout: int = 30) -> bool:
             except Exception as e:
                 logger.warning(f"点击 Cap 验证组件失败: {type(e).__name__}: {e}")
         time.sleep(1)
+    final_state = _cap_widget_state(driver)
+    logger.info(f"Cap 验证组件结束（最终 state={final_state}）")
+    try:
+        text = driver.execute_script(
+            "var w=document.querySelector('cap-widget'); if(!w||!w.shadowRoot) return '';"
+            "var c=w.shadowRoot.querySelector('.captcha'); return c ? (c.innerText||'').slice(0,300) : '';")
+        if text:
+            logger.info(f"Cap 验证组件文案: {text}")
+    except Exception:
+        pass
     return saw_widget
 
 
@@ -1941,6 +1954,9 @@ def run():
                 logger.info("检测到积分已增加，确认签到成功！")
             else:
                 logger.error(f"签到后状态校验未通过，每日签到模块文案仍为: [{header_text}]")
+                # 走到这里说明 Cap 验证/提交没有成功（站点弹窗或自建组件都可能），
+                # 把 instrumentation 与 /redeem 原始响应留下来便于定位。
+                _dump_cap_instr(ctx.driver)
                 raise Exception(f"验证码处理后未检测到每日签到完成状态 (当前模块文案: {header_text})")
         else:
             logger.info(f"每日签到完成确认（模块状态：{done_pattern}）")
