@@ -144,6 +144,32 @@ def dismiss_modal_confirm(driver: WebDriver, wait_seconds: float = 2.0) -> bool:
         return False
 
 
+def ensure_page_active(driver: WebDriver, stage: str = "") -> dict:
+    """把窗口带到前台并记录可见性。
+
+    Cap.js 的 behavior 采集依赖 document.visibilityState 和 IntersectionObserver：
+    Xvfb 下窗口若被判为隐藏，trace 里 hid=1、vis=-1，两个 strong flag 直接把行为判为
+    automated。这里尽量唤醒窗口，并把状态打进日志便于复盘。
+    """
+    try:
+        driver.execute_cdp_cmd("Page.bringToFront", {})
+    except Exception:
+        pass
+    try:
+        driver.execute_cdp_cmd("Emulation.setFocusEmulationEnabled", {"enabled": True})
+    except Exception:
+        pass
+    try:
+        info = driver.execute_script(
+            "return {vis: document.visibilityState, hidden: document.hidden,"
+            " focus: document.hasFocus(), outer: [outerWidth, outerHeight],"
+            " inner: [innerWidth, innerHeight]};")
+    except Exception as e:
+        info = {"error": str(e)}
+    logger.info(f"[visibility:{stage}] {info}")
+    return info
+
+
 def do_login(ctx: RuntimeContext, user: str, pwd: str) -> bool:
     """执行登录流程（支持失败自动重试）"""
     logger.info("发起登录请求")
@@ -209,6 +235,13 @@ def init_selenium(debug: bool, linux: bool) -> WebDriver:
     # 会让 challenge 直接返回 instr_blocked（automated_browser）。这个开关让浏览器
     # 根本不设置该标志（属性仍存在且为 false，避免触发 webdriver_stripped 检查）。
     ops.add_argument("--disable-blink-features=AutomationControlled")
+    # Cap.js behavior（bh）会读 visibilityState / outerHeight 和 IntersectionObserver：
+    # Xvfb 下窗口可能被判为「隐藏」→ hid=1、IO 不回调 → 行为评分直接判自动化。
+    # 这几个开关阻止 Chrome 后台化/遮挡降级，尽量让页面保持活跃渲染。
+    ops.add_argument("--disable-backgrounding-occluded-windows")
+    ops.add_argument("--disable-renderer-backgrounding")
+    ops.add_argument("--disable-background-timer-throttling")
+    ops.add_argument("--disable-features=CalculateNativeWinOcclusion")
     if debug:
         ops.add_experimental_option("detach", True)
     if linux:
@@ -238,6 +271,9 @@ def init_selenium(debug: bool, linux: bool) -> WebDriver:
         edge_ops.add_argument("--no-sandbox")
         edge_ops.add_argument("--window-size=1920,1080")
         edge_ops.add_argument("--disable-blink-features=AutomationControlled")
+        edge_ops.add_argument("--disable-backgrounding-occluded-windows")
+        edge_ops.add_argument("--disable-renderer-backgrounding")
+        edge_ops.add_argument("--disable-background-timer-throttling")
         edge_ops.add_experimental_option("excludeSwitches", ["enable-automation"])
         edge_ops.add_experimental_option("useAutomationExtension", False)
         # 诊断模式：启用性能日志（含 Web Worker 网络请求）
@@ -347,6 +383,26 @@ _CAP_INSTR_HOOK_JS = r"""
   if (window.__capInstrHooked) return;
   window.__capInstrHooked = true;
   window.__capInstrMsgs = [];
+  window.__capRedeemLog = [];
+  // 记录 cap 服务端 /redeem 的原始响应：失败时能看到 blockedBy/flags/reason，
+  // 而不是只有 widget 包装后的 automated_browser / interaction 文案。
+  try {
+    var __of = window.fetch;
+    window.fetch = function(){
+      var args = arguments;
+      return __of.apply(this, args).then(function(res){
+        try {
+          var u = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+          if (u.indexOf('cap.rainyun.cn') >= 0 && u.indexOf('/redeem') >= 0) {
+            res.clone().text().then(function(t){
+              try { window.__capRedeemLog.push({u: u, status: res.status, body: t.slice(0, 4000)}); } catch(e){}
+            }).catch(function(){});
+          }
+        } catch(e){}
+        return res;
+      });
+    };
+  } catch(e){}
   window.addEventListener('message', function(ev){
     try {
       var d = ev.data;
@@ -1303,6 +1359,8 @@ def click_daily_sign_reward_button(driver: WebDriver, timeout: int = 10) -> bool
     # 服务端 403 拒绝、验证码 iframe 异常。手动浏览器能成功就是因为是真实点击。
     # 用 ActionChains 模拟真实鼠标移动+点击；headless 下奖励按钮可见性可能误报 False，
     # 所以不用 is_displayed() 当门槛，直接 move_to_element + click（move 会自动处理坐标）。
+    # 点击前唤醒窗口：Cap behavior 采集读取的是点击那一刻的 visibilityState。
+    ensure_page_active(driver, "点击奖励前")
     try:
         ActionChains(driver).move_to_element(reward_btn).pause(0.4).click().perform()
         logger.info(f"已点击每日签到弹窗奖励按钮: [{reward_text}]")
@@ -1453,6 +1511,7 @@ def _cap_state_of(driver: WebDriver, selector: str):
 
 def _dump_cap_instr(driver: WebDriver) -> None:
     """把捕获到的 Cap instrumentation 消息落到 captcha_debug/，供离线复算 blockedBy。"""
+    time.sleep(0.5)  # 等 fetch 响应的 clone().text() promise 落地
     try:
         msgs = driver.execute_script("return window.__capInstrMsgs || []")
     except Exception as e:
@@ -1478,6 +1537,21 @@ def _dump_cap_instr(driver: WebDriver) -> None:
                 logger.info(f"[cap-instr] diag={json.dumps(m['diag'], ensure_ascii=False)[:600]}")
             except Exception:
                 pass
+    try:
+        red = driver.execute_script("return window.__capRedeemLog || []")
+    except Exception:
+        red = []
+    if red:
+        try:
+            os.makedirs("captcha_debug", exist_ok=True)
+            with open(os.path.join("captcha_debug", "cap_redeem_log.json"), "w",
+                      encoding="utf-8") as fh:
+                json.dump(red, fh, ensure_ascii=False, indent=2)
+        except Exception as e:
+            logger.warning(f"[cap-instr] 保存 redeem 日志失败: {e}")
+        for r in red[-2:]:
+            logger.info(f"[cap-instr] redeem status={r.get('status')} {r.get('u')} "
+                        f"body={(r.get('body') or '')[:800]}")
 
 
 def solve_cap_and_submit(driver: WebDriver, task_name: str = "每日签到",
@@ -1689,6 +1763,7 @@ def run():
 
         logger.info("正在转到赚取积分页")
         open_reward_page(ctx, timeout)
+        ensure_page_active(ctx.driver, "赚取积分页")
 
         if not wait_daily_sign_section_ready(ctx, timeout):
             logger.warning(f"赚取积分页首次加载未检测到每日签到模块，尝试刷新重试 (URL: {ctx.driver.current_url})")
