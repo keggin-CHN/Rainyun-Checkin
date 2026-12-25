@@ -4,7 +4,7 @@
 """
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from config import DEFAULT_RENEW_COST_7_DAYS
@@ -17,6 +17,7 @@ except Exception as e:
     def notify_send(title, content):
         pass
 logger = logging.getLogger(__name__)
+TZ_CN = timezone(timedelta(hours=8))
 
 
 class ServerInfo:
@@ -30,18 +31,18 @@ class ServerInfo:
 
     @property
     def expired_datetime(self) -> datetime:
-        """到期时间（datetime 对象）"""
-        return datetime.fromtimestamp(self.expired_at)
+        """到期时间（北京时间 datetime 对象）"""
+        return datetime.fromtimestamp(self.expired_at, tz=TZ_CN)
 
     @property
     def days_remaining(self) -> int:
         """剩余天数"""
-        delta = self.expired_datetime - datetime.now()
+        delta = self.expired_datetime - datetime.now(tz=TZ_CN)
         return max(0, delta.days)
 
     @property
     def expired_str(self) -> str:
-        """到期时间格式化字符串"""
+        """到期时间格式化字符串（北京时间）"""
         return self.expired_datetime.strftime("%Y-%m-%d %H:%M:%S")
 
 
@@ -68,6 +69,7 @@ class ServerManager:
         # 白名单模式：只续费指定的产品ID（逗号分隔，为空则续费所有）
         renew_ids_str = os.environ.get("RENEW_PRODUCT_IDS", "").strip()
         self._whitelist_parse_error = False  # 标记白名单解析是否失败
+        self._last_fetch_errors = []  # 记录最近一次拉取服务器信息时的 API 错误
         if renew_ids_str:
             try:
                 self.renew_product_ids = [int(x.strip()) for x in renew_ids_str.split(",") if x.strip()]
@@ -90,6 +92,7 @@ class ServerManager:
             ServerInfo 对象列表
         """
         servers = []
+        self._last_fetch_errors = []
         try:
             server_ids = self.api.get_server_ids()
             logger.info(f"找到 {len(server_ids)} 台服务器")
@@ -127,16 +130,23 @@ class ServerManager:
                     servers.append(server)
                     logger.info(f"  - {server.name} (ID:{sid}): 到期 {server.expired_str}, 剩余 {server.days_remaining} 天, 续费 {renew_price} 积分/7天")
                 except RainyunAPIError as e:
-                    logger.error(f"获取服务器 {sid} 详情失败: {e}")
+                    msg = f"获取服务器 {sid} 详情失败: {e}"
+                    logger.error(msg)
+                    self._last_fetch_errors.append(msg)
 
         except RainyunAPIError as e:
-            logger.error(f"获取服务器列表失败: {e}")
+            msg = f"获取服务器列表失败: {e}"
+            logger.error(msg)
+            self._last_fetch_errors.append(msg)
 
         return servers
 
-    def check_and_renew(self) -> dict:
+    def check_and_renew(self, dry_run: bool = False) -> dict:
         """
         检查所有服务器到期时间，必要时自动续费
+
+        Args:
+            dry_run: 为 True 时只检查不发起实际续费请求
 
         Returns:
             结果摘要字典：
@@ -145,6 +155,7 @@ class ServerManager:
                 "servers": [服务器状态列表],
                 "renewed": [续费成功的服务器],
                 "warnings": [警告信息],
+                "errors": [严重错误信息],
                 "points_warning": 积分预警信息（如果有）
             }
         """
@@ -153,6 +164,7 @@ class ServerManager:
             "servers": [],
             "renewed": [],
             "warnings": [],
+            "errors": [],
             "points_warning": None
         }
 
@@ -163,6 +175,14 @@ class ServerManager:
 
             # 获取所有服务器
             servers = self.get_all_servers()
+            if self._last_fetch_errors:
+                result["warnings"].extend(self._last_fetch_errors)
+                result["errors"].extend(self._last_fetch_errors)
+
+            if self._whitelist_parse_error:
+                msg = "白名单配置错误（RENEW_PRODUCT_IDS 格式无效），自动续费已禁用"
+                result["warnings"].append(msg)
+                result["errors"].append(msg)
 
             # 积分预警：计算白名单服务器续费所需总积分
             # 注意：白名单解析失败时跳过预警（因为自动续费已禁用，预警无意义）
@@ -213,27 +233,35 @@ class ServerManager:
                     elif self.auto_renew:
                         # 检查积分是否足够（使用动态价格）
                         if result["points"] >= server.renew_price:
-                            try:
-                                self.api.renew_server(server.id, days=7)
-                                logger.info(f"✅ {server.name} 续费成功！消耗 {server.renew_price} 积分")
-                                result["points"] -= server.renew_price
-                                server_status["renewed"] = True
-                                result["renewed"].append(server.name)
-                            except RainyunAPIError as e:
-                                logger.error(f"❌ {server.name} 续费失败: {e}")
-                                result["warnings"].append(f"{server.name} 续费失败: {e}")
+                            if dry_run:
+                                logger.info(f"[DRY_RUN] {server.name} (ID:{server.id}) 可续费 7 天（预计消耗 {server.renew_price} 积分），跳过实际调用")
+                            else:
+                                try:
+                                    self.api.renew_server(server.id, days=7)
+                                    logger.info(f"✅ {server.name} 续费成功！消耗 {server.renew_price} 积分")
+                                    result["points"] -= server.renew_price
+                                    server_status["renewed"] = True
+                                    result["renewed"].append(server.name)
+                                except RainyunAPIError as e:
+                                    msg = f"{server.name} 续费失败: {e}"
+                                    logger.error(f"❌ {msg}")
+                                    result["warnings"].append(msg)
+                                    result["errors"].append(msg)
                         else:
                             warning = f"积分不足！{server.name} 需要 {server.renew_price}，当前 {result['points']}"
                             logger.warning(warning)
                             result["warnings"].append(warning)
+                            result["errors"].append(warning)
                     else:
                         result["warnings"].append(f"{server.name} 即将到期，但自动续费已关闭")
 
                 result["servers"].append(server_status)
 
         except RainyunAPIError as e:
+            msg = f"API 调用失败: {e}"
             logger.error(f"服务器检查失败: {e}")
-            result["warnings"].append(f"API 调用失败: {e}")
+            result["warnings"].append(msg)
+            result["errors"].append(msg)
 
         return result
 
@@ -265,10 +293,10 @@ class ServerManager:
         if result["servers"]:
             lines.append("")
             for s in result["servers"]:
-                status = "✅ 已续费" if s["renewed"] else ""
+                status = "✅ 已续费 (+7天)" if s["renewed"] else ""
                 days_emoji = "🔴" if s["days_remaining"] <= 3 else "🟡" if s["days_remaining"] <= 7 else "🟢"
-                lines.append(f"🖥️ {s['name']} (续费: {s['renew_price']}积分/7天)")
-                lines.append(f"   {days_emoji} 剩余 {s['days_remaining']} 天 ({s['expired']}) {status}")
+                lines.append(f"🖥️ {s['name']} (ID:{s['id']}, 续费: {s['renew_price']}积分/7天)")
+                lines.append(f"   {days_emoji} 剩余 {s['days_remaining']} 天 ({s['expired']} 北京时间) {status}".rstrip())
         else:
             lines.append("📭 无服务器")
 
