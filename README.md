@@ -68,8 +68,7 @@ https://img.shields.io/badge/Fork-本仓库-4285F4?style=for-the-badge&logo=gith
 ```
 Rainyun-Checkin/
 ├── .github/workflows/          # GitHub Actions 工作流
-│   ├── checkin.yml      # 自动签到工作流       
-│   ├── point_renew.yml  # 积分续费工作流
+│   ├── checkin.yml      # 签到与积分续费（二合一）
 │   └── keepalive.yml    # 仓库保活工作流
 ├─ api_client.py      
 ├─ config.py          
@@ -97,8 +96,7 @@ Rainyun-Checkin/
 3. 如有错误，截图 Issue 方便排查
 
 ## ⏰ GitHub Actions 自动触发条件
-- **自动签到 + 每日积分续费（.github/workflows/checkin.yml）**：每天 UTC 00:00（北京时间 08:00）自动执行，两个账号签到完成后各自立即检查积分续费（剩余 ≤ `RENEW_THRESHOLD_DAYS` 天且积分足够则续费 7 天，否则跳过），支持手动触发
-- **积分续费（.github/workflows/point_renew.yml）**：仅保留手动触发（`workflow_dispatch`），方便随时单独排查或补跑双账号续费
+- **签到与积分续费（.github/workflows/checkin.yml）**：二合一工作流，每天 UTC 00:00（北京时间 08:00）自动执行，支持手动触发。运行顺序：**先并行检查两个账号的积分续费情况**（剩余 ≤ `RENEW_THRESHOLD_DAYS` 天且积分足够则续费 7 天，否则跳过），**再依次自动执行账号 1、账号 2 签到**（任意环节异常均不阻塞后续任务）。
 - **仓库保活（.github/workflows/keepalive.yml）**：按 cron `0 0 */14 * *` 规则在 UTC 00:00 自动执行（具体日期按 GitHub cron 规则计算），支持手动触发
 - **时区**：GitHub Actions 使用 UTC 时间（续费报告内到期时间已转为北京时间）
 
@@ -110,7 +108,7 @@ schedule:
 
 ## 🔄 积分续费任务
 
-每日签到工作流（`checkin.yml`）会在账号 1、账号 2 签到结束后分别执行 `renew_task.py`（`needs` + `if: always()`，两个账号相互独立，签到失败也不跳过续费检查）。当游戏云（`rgs`）剩余天数 ≤ `RENEW_THRESHOLD_DAYS`（默认 `7`）且积分足够时自动续费 7 天，否则直接跳过（日常无事发生不推送通知；续费成功、积分预警或异常时会推送并如实标记失败）。
+已与每日签到完全合并到 `checkin.yml`（`签到与积分续费` 工作流），移除独立的 `point_renew.yml`。当游戏云（`rgs`）剩余天数 ≤ `RENEW_THRESHOLD_DAYS`（默认 `7`）且积分足够时自动续费 7 天，否则直接跳过（日常无事发生不推送通知；续费成功、积分预警或异常时会推送并如实标记失败）。
 
 需要的 Secrets：
 - `RAINYUN_API_KEY`: 账号 1 雨云后台 API 密钥

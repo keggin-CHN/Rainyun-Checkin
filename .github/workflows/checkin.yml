@@ -1,20 +1,100 @@
-# 文件: .github/workflows/ci.yml
-name: Checkin
+# 文件: .github/workflows/checkin.yml
+name: 签到与积分续费
 
 # 触发条件
 on:
-    workflow_dispatch:
-    # 定时执行
-    schedule:
-      - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      notify_on_noop:
+        description: '未触发续费且无异常时也发送续费状态通知'
+        required: false
+        default: false
+        type: boolean
+  # 定时执行（每天 UTC 00:00 = 北京时间 08:00）
+  schedule:
+    - cron: '0 0 * * *'
 
 # 工作
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  checkin-account1:
+  renew-account1:
+    name: 积分续费 (账号1)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - name: 检出代码
+      uses: actions/checkout@v4
+
+    - name: 设置 Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.10'
+
+    - name: 安装依赖
+      run: pip install requests
+
+    - name: 执行积分续费 (账号1)
+      run: python -u renew_task.py
+      env:
+        ACCOUNT_LABEL: "账号1"
+        RAINYUN_API_KEY: ${{ secrets.RAINYUN_API_KEY }}
+        RENEW_PRODUCT_IDS: ${{ secrets.RENEW_PRODUCT_IDS }}
+        AUTO_RENEW: ${{ secrets.AUTO_RENEW || 'true' }}
+        RENEW_THRESHOLD_DAYS: ${{ secrets.RENEW_THRESHOLD_DAYS || '7' }}
+        NOTIFY_ON_NOOP: ${{ inputs.notify_on_noop && 'true' || 'false' }}
+        PUSH_PLUS_TOKEN: ${{ secrets.PUSH_PLUS_TOKEN }}
+        TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+        TG_USER_ID: ${{ secrets.TG_USER_ID }}
+        BARK_PUSH: ${{ secrets.BARK_PUSH }}
+        DD_BOT_TOKEN: ${{ secrets.DD_BOT_TOKEN }}
+        DD_BOT_SECRET: ${{ secrets.DD_BOT_SECRET }}
+        PUSH_KEY: ${{ secrets.PUSH_KEY }}
+        QYWX_KEY: ${{ secrets.QYWX_KEY }}
+
+  renew-account2:
+    name: 积分续费 (账号2)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - name: 检出代码
+      uses: actions/checkout@v4
+
+    - name: 设置 Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.10'
+
+    - name: 安装依赖
+      run: pip install requests
+
+    - name: 执行积分续费 (账号2)
+      run: python -u renew_task.py
+      env:
+        ACCOUNT_LABEL: "账号2"
+        RAINYUN_API_KEY: ${{ secrets.RAINYUN_API_KEY_2 }}
+        RENEW_PRODUCT_IDS: ${{ secrets.RENEW_PRODUCT_IDS_2 }}
+        AUTO_RENEW: ${{ secrets.AUTO_RENEW || 'true' }}
+        RENEW_THRESHOLD_DAYS: ${{ secrets.RENEW_THRESHOLD_DAYS || '7' }}
+        NOTIFY_ON_NOOP: ${{ inputs.notify_on_noop && 'true' || 'false' }}
+        PUSH_PLUS_TOKEN: ${{ secrets.PUSH_PLUS_TOKEN }}
+        TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+        TG_USER_ID: ${{ secrets.TG_USER_ID }}
+        BARK_PUSH: ${{ secrets.BARK_PUSH }}
+        DD_BOT_TOKEN: ${{ secrets.DD_BOT_TOKEN }}
+        DD_BOT_SECRET: ${{ secrets.DD_BOT_SECRET }}
+        PUSH_KEY: ${{ secrets.PUSH_KEY }}
+        QYWX_KEY: ${{ secrets.QYWX_KEY }}
+
+  checkin-account1:
+    name: 自动签到 (账号1)
+    runs-on: ubuntu-latest
+    needs: [renew-account1, renew-account2]
+    # 先完成两个账号的续费检查，再自动开始签到（续费检查异常也不阻塞签到）
+    if: ${{ always() }}
     steps:
     - name: 检出代码
       uses: actions/checkout@v4
@@ -66,6 +146,7 @@ jobs:
         retention-days: 3
 
   checkin-account2:
+    name: 自动签到 (账号2)
     runs-on: ubuntu-latest
     needs: checkin-account1
     # 两个账号相互独立：账号 1 失败（如未绑定手机号）不应连带跳过账号 2
@@ -114,79 +195,3 @@ jobs:
         path: captcha_debug/
         if-no-files-found: ignore
         retention-days: 3
-
-  renew-account1:
-    name: 积分续费 (账号1)
-    runs-on: ubuntu-latest
-    needs: checkin-account1
-    # 账号 1 签到完成后立即检查续费（签到失败也继续检查，避免漏续费）
-    if: ${{ always() }}
-    permissions:
-      contents: read
-    steps:
-    - name: 检出代码
-      uses: actions/checkout@v4
-
-    - name: 设置 Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.10'
-
-    - name: 安装依赖
-      run: pip install requests
-
-    - name: 执行积分续费 (账号1)
-      run: python -u renew_task.py
-      env:
-        ACCOUNT_LABEL: "账号1"
-        RAINYUN_API_KEY: ${{ secrets.RAINYUN_API_KEY }}
-        RENEW_PRODUCT_IDS: ${{ secrets.RENEW_PRODUCT_IDS }}
-        AUTO_RENEW: ${{ secrets.AUTO_RENEW || 'true' }}
-        RENEW_THRESHOLD_DAYS: ${{ secrets.RENEW_THRESHOLD_DAYS || '7' }}
-        NOTIFY_ON_NOOP: "false"
-        PUSH_PLUS_TOKEN: ${{ secrets.PUSH_PLUS_TOKEN }}
-        TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-        TG_USER_ID: ${{ secrets.TG_USER_ID }}
-        BARK_PUSH: ${{ secrets.BARK_PUSH }}
-        DD_BOT_TOKEN: ${{ secrets.DD_BOT_TOKEN }}
-        DD_BOT_SECRET: ${{ secrets.DD_BOT_SECRET }}
-        PUSH_KEY: ${{ secrets.PUSH_KEY }}
-        QYWX_KEY: ${{ secrets.QYWX_KEY }}
-
-  renew-account2:
-    name: 积分续费 (账号2)
-    runs-on: ubuntu-latest
-    needs: checkin-account2
-    # 账号 2 签到完成后立即检查续费（与账号 1 完全隔离）
-    if: ${{ always() }}
-    permissions:
-      contents: read
-    steps:
-    - name: 检出代码
-      uses: actions/checkout@v4
-
-    - name: 设置 Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.10'
-
-    - name: 安装依赖
-      run: pip install requests
-
-    - name: 执行积分续费 (账号2)
-      run: python -u renew_task.py
-      env:
-        ACCOUNT_LABEL: "账号2"
-        RAINYUN_API_KEY: ${{ secrets.RAINYUN_API_KEY_2 }}
-        RENEW_PRODUCT_IDS: ${{ secrets.RENEW_PRODUCT_IDS_2 }}
-        AUTO_RENEW: ${{ secrets.AUTO_RENEW || 'true' }}
-        RENEW_THRESHOLD_DAYS: ${{ secrets.RENEW_THRESHOLD_DAYS || '7' }}
-        NOTIFY_ON_NOOP: "false"
-        PUSH_PLUS_TOKEN: ${{ secrets.PUSH_PLUS_TOKEN }}
-        TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-        TG_USER_ID: ${{ secrets.TG_USER_ID }}
-        BARK_PUSH: ${{ secrets.BARK_PUSH }}
-        DD_BOT_TOKEN: ${{ secrets.DD_BOT_TOKEN }}
-        DD_BOT_SECRET: ${{ secrets.DD_BOT_SECRET }}
-        PUSH_KEY: ${{ secrets.PUSH_KEY }}
-        QYWX_KEY: ${{ secrets.QYWX_KEY }}
