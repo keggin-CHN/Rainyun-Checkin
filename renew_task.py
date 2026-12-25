@@ -33,7 +33,6 @@ def main() -> int:
     manager = ServerManager(api_key)
     result = manager.check_and_renew(dry_run=dry_run)
     report = f"👤 账号: {label}\n" + manager.generate_report(result)
-    print(report)
 
     should_notify = notify_on_noop
     if result["renewed"]:
@@ -54,6 +53,8 @@ def main() -> int:
     else:
         title = f"📊 [{label}] 续费检查完成（未续费）"
         report += "\n\nℹ️ 未到续费阈值，本次未续费"
+
+    print(report)
 
     if dry_run:
         print(f"[DRY_RUN] 跳过发送通知: {title}")
