@@ -23,7 +23,7 @@ def main() -> int:
 
     label = os.environ.get("ACCOUNT_LABEL", "默认账号").strip() or "默认账号"
     api_key = os.environ.get("RAINYUN_API_KEY", "").strip()
-    notify_on_noop = _as_bool(os.environ.get("NOTIFY_ON_NOOP", "false"), default=False)
+    notify_on_noop = _as_bool(os.environ.get("NOTIFY_ON_NOOP", "true"), default=True)
     dry_run = _as_bool(os.environ.get("DRY_RUN", "false"), default=False)
 
     if not api_key:
@@ -52,7 +52,8 @@ def main() -> int:
         title = f"⚠️ [{label}] 未检测到游戏云服务器"
         should_notify = True
     else:
-        title = f"📊 [{label}] 雨云服务器状态报告"
+        title = f"📊 [{label}] 续费检查完成（未续费）"
+        report += "\n\nℹ️ 未到续费阈值，本次未续费"
 
     if dry_run:
         print(f"[DRY_RUN] 跳过发送通知: {title}")

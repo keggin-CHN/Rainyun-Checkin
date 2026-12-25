@@ -8,7 +8,7 @@ on:
       notify_on_noop:
         description: '未触发续费且无异常时也发送续费状态通知'
         required: false
-        default: false
+        default: true
         type: boolean
   # 定时执行（每天 UTC 00:00 = 北京时间 08:00）
   schedule:
@@ -44,7 +44,7 @@ jobs:
         RENEW_PRODUCT_IDS: ${{ secrets.RENEW_PRODUCT_IDS }}
         AUTO_RENEW: ${{ secrets.AUTO_RENEW || 'true' }}
         RENEW_THRESHOLD_DAYS: ${{ secrets.RENEW_THRESHOLD_DAYS || '7' }}
-        NOTIFY_ON_NOOP: ${{ inputs.notify_on_noop && 'true' || 'false' }}
+        NOTIFY_ON_NOOP: ${{ inputs.notify_on_noop != false && 'true' || 'false' }}
         PUSH_PLUS_TOKEN: ${{ secrets.PUSH_PLUS_TOKEN }}
         TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
         TG_USER_ID: ${{ secrets.TG_USER_ID }}
@@ -79,7 +79,7 @@ jobs:
         RENEW_PRODUCT_IDS: ${{ secrets.RENEW_PRODUCT_IDS_2 }}
         AUTO_RENEW: ${{ secrets.AUTO_RENEW || 'true' }}
         RENEW_THRESHOLD_DAYS: ${{ secrets.RENEW_THRESHOLD_DAYS || '7' }}
-        NOTIFY_ON_NOOP: ${{ inputs.notify_on_noop && 'true' || 'false' }}
+        NOTIFY_ON_NOOP: ${{ inputs.notify_on_noop != false && 'true' || 'false' }}
         PUSH_PLUS_TOKEN: ${{ secrets.PUSH_PLUS_TOKEN }}
         TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
         TG_USER_ID: ${{ secrets.TG_USER_ID }}
