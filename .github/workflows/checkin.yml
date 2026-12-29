@@ -10,9 +10,9 @@ on:
         required: false
         default: true
         type: boolean
-  # 定时执行（每天 UTC 00:00 = 北京时间 08:00）
+  # 定时执行（每天 UTC 00:23 = 北京时间 08:23，避开 UTC 00:00 整点高峰拥堵）
   schedule:
-    - cron: '0 0 * * *'
+    - cron: '23 0 * * *'
 
 # 工作
 env:
